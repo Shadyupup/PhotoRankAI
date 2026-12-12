@@ -1,15 +1,32 @@
-# PhotoRank AI — Python Backend Dependencies
+# PhotoRank AI v2.0 — Python Backend Dependencies (Python 3.11 / 3.12)
 # Install: pip install -r requirements.txt
 
-fastapi==0.115.0
-uvicorn==0.30.0
-python-multipart==0.0.9
-torch>=2.1.0
-torchvision>=0.16.0
-transformers>=4.40.0
-pillow>=10.0.0
-numpy>=1.24.0
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9
+httpx>=0.27.0
+pydantic>=2.7.0
+
+# Core Vision & Local Culling Engine v2 (SigLIP2 + MediaPipe + OpenCV + RAW)
+torch>=2.3.0
+torchvision>=0.18.0
+transformers>=4.49.0
+accelerate>=0.30.0
+huggingface-hub>=0.24.0
+sentencepiece>=0.2.0
+protobuf>=4.25.0
+pillow>=10.3.0
+numpy>=1.26.0
+opencv-python-headless>=4.10.0
 rawpy>=0.19.0
-pytest==8.3.0
-httpx==0.27.0
-pytest-asyncio==0.24.0
+mediapipe>=0.10.18
+
+# Apple Silicon native Vision Framework aesthetics (macOS only)
+pyobjc-core>=10.3; sys_platform == "darwin"
+pyobjc-framework-Cocoa>=10.3; sys_platform == "darwin"
+pyobjc-framework-Quartz>=10.3; sys_platform == "darwin"
+pyobjc-framework-Vision>=10.3; sys_platform == "darwin"
+
+# Testing
+pytest>=8.3.0
+pytest-asyncio>=0.24.0

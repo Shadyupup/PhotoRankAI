@@ -38,7 +38,7 @@ export function PhotoGrid({ photos, selectedIds, onToggleSelect, onView, onRejec
                             ref={ref}
                             {...props}
                             style={style}
-                            className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-6 pb-20"
+                            className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-5 pb-36"
                         >
                             {children}
                         </div>

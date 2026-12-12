@@ -19,7 +19,7 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
-    exclude: ['@google/generative-ai'],
+    exclude: [],
   },
   test: {
     environment: 'happy-dom',

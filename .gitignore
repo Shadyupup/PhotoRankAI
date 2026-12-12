@@ -24,10 +24,14 @@ tsconfig.tsbuildinfo
 Thumbs.db
 
 # Backend build artifacts
+backend/venv/
 backend/build/
 backend/dist/
 backend/.pytest_cache/
 backend/__pycache__/
+*.db
+*.db-wal
+*.db-shm
 
 # Tauri
 src-tauri/target/

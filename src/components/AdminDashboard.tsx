@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '@/lib/db';
 import { getProvider } from '@/lib/ai-provider';
+import { clearCatalogV2 } from '@/lib/local-scorer';
 import { X, RefreshCw, Trash2, Search, CheckCircle2, AlertCircle, Clock, Loader2, Database, Wifi } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { logger } from '@/lib/logger';
@@ -52,6 +53,7 @@ export function AdminDashboard({ onClose, onRetry }: AdminDashboardProps) {
         if (wipeInput === 'DELETE') {
             await db.photos.clear();
             await db.logs.clear();
+            await clearCatalogV2();
             logger.warn('Administrative Data Wipe performed');
             toast.success("System reset complete.");
             onClose();

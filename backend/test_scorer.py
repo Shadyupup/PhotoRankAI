@@ -1,272 +1,290 @@
 """
-Tests for the local AI photo scorer.
-Includes unit tests for individual scorers and integration tests for the API.
+Comprehensive unit & integration tests for PhotoRank AI v2.0 backend:
+  - Cross-batch score comparability (no per-batch RRF distortion)
+  - SigLIP2 + Apple Vision + MediaPipe FaceLandmarker scoring
+  - SQLite CatalogDB + semantic vector search + atomic Undo
+  - Constraint culling (target_count, defect filtering, burst dedup, MMR diversity)
+  - Tier 0 full-res deterministic portrait retouching & face-lock compositing
+  - Standard Adobe XMP Sidecar export
+  - FastAPI v1-compatible and v2 endpoints
 """
+from __future__ import annotations
 
 import io
-import pytest
+import os
+from pathlib import Path
+
 import numpy as np
+import pytest
 from PIL import Image
 
-from scorer import NimaScorer, ClipAestheticScorer, CombinedScorer, load_image_from_bytes
+from catalog_db import CatalogDB
+from image_io import load_image_from_bytes
+from retouch_tier0 import Tier0RetouchParams, composite_with_face_lock, retouch_portrait_tier0
+from scorer import CombinedScorer, cluster_bursts, plan_smart_cull
+from xmp_exporter import build_xmp_xml, score_to_star_rating, write_xmp_for_photos
 
 
-# --- Test Helpers ---
-
-def create_test_image(width=300, height=300, color="blue") -> Image.Image:
-    """Create a simple test image."""
+def create_test_image(width=320, height=320, color="blue") -> Image.Image:
     return Image.new("RGB", (width, height), color)
 
 
-def create_gradient_image(width=300, height=300) -> Image.Image:
-    """Create a gradient image (slightly more aesthetic)."""
+def create_sharp_pattern_image(width=320, height=320) -> Image.Image:
     arr = np.zeros((height, width, 3), dtype=np.uint8)
     for y in range(height):
         for x in range(width):
+            checker = 40 if ((x // 16 + y // 16) % 2 == 0) else 0
             arr[y, x] = [
-                int(255 * x / width),
-                int(255 * y / height),
-                int(128 + 64 * np.sin(x / 30.0)),
+                min(255, int(180 * x / width) + checker),
+                min(255, int(180 * y / height) + checker),
+                min(255, int(110 + 60 * np.sin(x / 18.0)) + checker),
             ]
     return Image.fromarray(arr)
 
 
 def image_to_bytes(image: Image.Image) -> bytes:
-    """Convert PIL Image to JPEG bytes."""
     buf = io.BytesIO()
-    image.save(buf, format="JPEG")
+    image.save(buf, format="JPEG", quality=92)
     return buf.getvalue()
 
 
-# =============================================================================
-# Unit Tests
-# =============================================================================
-
-class TestNimaScorer:
-    """Tests for the NIMA (MobileNetV2) scorer."""
-
-    def test_score_returns_valid_range(self):
-        """Score should be between 1.0 and 10.0."""
-        scorer = NimaScorer()
-        image = create_test_image()
-        score = scorer.score(image)
-        assert 1.0 <= score <= 10.0, f"Score {score} out of range [1, 10]"
-
-    def test_score_different_images(self):
-        """Different images should produce different scores."""
-        scorer = NimaScorer()
-        solid = create_test_image(color="black")
-        gradient = create_gradient_image()
-        score1 = scorer.score(solid)
-        score2 = scorer.score(gradient)
-        # Just verify both produce valid scores (they may be similar with untrained head)
-        assert 1.0 <= score1 <= 10.0
-        assert 1.0 <= score2 <= 10.0
-
-    def test_score_is_deterministic(self):
-        """Same image should produce same score."""
-        scorer = NimaScorer()
-        image = create_test_image()
-        score1 = scorer.score(image)
-        score2 = scorer.score(image)
-        assert abs(score1 - score2) < 0.01, f"Scores differ: {score1} vs {score2}"
+@pytest.fixture(scope="module")
+def shared_scorer():
+    return CombinedScorer()
 
 
-class TestClipAestheticScorer:
-    """Tests for the CLIP aesthetic scorer."""
+class TestScorerV2:
+    def test_single_and_batch_scores_are_cross_batch_comparable(self, shared_scorer):
+        """A photo MUST get the exact same score whether scored alone or inside any batch (fixes v1 RRF distortion)."""
+        img_a = create_sharp_pattern_image()
+        img_b = create_test_image(color="black")
 
-    def test_score_returns_valid_range(self):
-        """Score should be between 1.0 and 10.0."""
-        scorer = ClipAestheticScorer()
-        image = create_test_image()
-        score = scorer.score(image)
-        assert 1.0 <= score <= 10.0, f"Score {score} out of range [1, 10]"
+        single_res = shared_scorer.score(img_a, lang="en")
+        batch_res = shared_scorer.score_batch([("a", img_a), ("b", img_b)], lang="en")
 
-    def test_score_is_deterministic(self):
-        """Same image should produce same score."""
-        scorer = ClipAestheticScorer()
-        image = create_gradient_image()
-        score1 = scorer.score(image)
-        score2 = scorer.score(image)
-        assert abs(score1 - score2) < 0.01, f"Scores differ: {score1} vs {score2}"
+        assert len(batch_res) == 2
+        assert batch_res[0]["file_id"] == "a"
+        assert abs(batch_res[0]["score"] - single_res["score"]) < 0.01
+        assert 0.0 <= batch_res[0]["score"] <= 100.0
+        assert "tech_score" in batch_res[0]
+        assert "aes_score" in batch_res[0]
+        assert "flags" in batch_res[0]
+        assert len(batch_res[0]["clip_embedding"]) >= 512
+
+    def test_bilingual_reason_generation(self, shared_scorer):
+        img = create_sharp_pattern_image()
+        res_zh = shared_scorer.score(img, lang="zh")
+        res_en = shared_scorer.score(img, lang="en")
+        assert "综合" in res_zh["reason"]
+        assert "Score" in res_en["reason"]
+
+    def test_dark_blurry_image_flagged_as_defective(self, shared_scorer):
+        dark = create_test_image(color=(2, 2, 2))
+        res = shared_scorer.score(dark, lang="en")
+        assert "underexposed" in res["flags"]
+        assert "blurry" in res["flags"]
+        assert res["score"] < 40.0
+
+    def test_real_sample_image_if_present(self, shared_scorer):
+        sample = Path(__file__).parent.parent / "test_images" / "sample.jpg"
+        if sample.is_file():
+            img = Image.open(sample).convert("RGB")
+            res = shared_scorer.score(img, lang="zh")
+            assert 0.0 <= res["score"] <= 100.0
+            assert len(res["clip_embedding"]) >= 512
 
 
-class TestCombinedScorer:
-    """Tests for the combined NIMA + CLIP scorer (RRF fusion)."""
-
-    def test_score_returns_expected_structure(self):
-        """Score result should have score (0-100), reason, nima_score, clip_score."""
-        scorer = CombinedScorer()
-        image = create_test_image()
-        result = scorer.score(image)
-        assert "score" in result
-        assert "reason" in result
-        assert "nima_score" in result
-        assert "clip_score" in result
-        assert 0.0 <= result["score"] <= 100.0, f"Score {result['score']} out of 0-100 range"
-        assert isinstance(result["reason"], str)
-        assert len(result["reason"]) > 0
-
-    def test_batch_scoring(self):
-        """Batch scoring should return one result per image with RRF fields."""
-        scorer = CombinedScorer()
-        images = [
-            ("img-1", create_test_image(color="red")),
-            ("img-2", create_gradient_image()),
-            ("img-3", create_test_image(color="green")),
-        ]
-        results = scorer.score_batch(images)
-        assert len(results) == 3
-        for r in results:
-            assert "file_id" in r
-            assert "score" in r
-            assert "reason" in r
-            assert "rrf_rank" in r
-            assert 0.0 <= r["score"] <= 100.0
-            assert 1 <= r["rrf_rank"] <= 3
-
-    def test_batch_file_ids_match(self):
-        """Batch results should have correct file IDs."""
-        scorer = CombinedScorer()
-        images = [("alpha", create_test_image()), ("beta", create_gradient_image())]
-        results = scorer.score_batch(images)
-        ids = [r["file_id"] for r in results]
-        assert ids == ["alpha", "beta"]
-
-    def test_rrf_ranking_produces_valid_ranks(self):
-        """RRF should assign unique ranks from 1 to N."""
-        scorer = CombinedScorer()
-        images = [
-            ("a", create_test_image(color="red")),
-            ("b", create_gradient_image()),
-            ("c", create_test_image(color="blue")),
-            ("d", create_test_image(color="green")),
-        ]
-        results = scorer.score_batch(images)
-        ranks = sorted([r["rrf_rank"] for r in results])
-        assert ranks == [1, 2, 3, 4], f"Expected ranks [1,2,3,4], got {ranks}"
-
-    def test_rrf_best_rank_has_highest_score(self):
-        """The photo with rrf_rank=1 should have a high score (within top results)."""
-        scorer = CombinedScorer()
-        images = [
-            ("a", create_test_image(color="red")),
-            ("b", create_gradient_image()),
-            ("c", create_test_image(color="black")),
-        ]
-        results = scorer.score_batch(images)
-        rank1 = [r for r in results if r["rrf_rank"] == 1]
-        assert len(rank1) == 1, "Expected exactly one photo with rank 1"
-        # Rank 1 score should be 100.0 (max after normalization)
-        assert rank1[0]["score"] == 100.0, f"Rank 1 score is {rank1[0]['score']}, expected 100.0"
-
-    def test_single_photo_weighted_scoring(self):
-        """Single photo scoring should use weighted combination (0.3*NIMA + 0.7*CLIP)."""
-        scorer = CombinedScorer()
-        image = create_gradient_image()
-        result = scorer.score(image)
-        # Verify the score matches the weighted formula
-        nima = result["nima_score"]
-        clip = result["clip_score"]
-        nima_norm = (nima - 1.0) / 9.0
-        clip_norm = (clip - 1.0) / 9.0
-        expected = round((0.3 * nima_norm + 0.7 * clip_norm) * 100.0, 1)
-        expected = max(0.0, min(100.0, expected))
-        assert abs(result["score"] - expected) < 0.2, (
-            f"Score {result['score']} != expected weighted {expected} "
-            f"(NIMA={nima}, CLIP={clip})"
+class TestCatalogDBAndUndo:
+    def test_upsert_semantic_rank_and_undo(self):
+        db = CatalogDB(":memory:")
+        db.upsert_photos(
+            [
+                {
+                    "id": "p1",
+                    "name": "img1.jpg",
+                    "file_path": "/tmp/img1.jpg",
+                    "score": 88.0,
+                    "tech_score": 85.0,
+                    "aes_score": 90.0,
+                    "face_count": 1,
+                    "smile_score": 0.72,
+                    "flags": [],
+                    "embedding": [1.0, 0.0, 0.0, 0.0],
+                },
+                {
+                    "id": "p2",
+                    "name": "img2.jpg",
+                    "file_path": "/tmp/img2.jpg",
+                    "score": 42.0,
+                    "tech_score": 60.0,
+                    "aes_score": 70.0,
+                    "face_count": 1,
+                    "eye_blink_score": 0.85,
+                    "flags": ["eyes_closed"],
+                    "embedding": [0.0, 1.0, 0.0, 0.0],
+                },
+            ]
         )
 
+        # Exclude closed eyes
+        clean = db.list_photos(exclude_flags=["eyes_closed"])
+        assert [p["id"] for p in clean] == ["p1"]
 
-class TestLoadImageFromBytes:
-    """Tests for the image loading utility."""
+        # Semantic search ranks p1 first for [1, 0, 0, 0]
+        ranked = db.semantic_rank(np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32))
+        assert ranked[0]["id"] == "p1"
+        assert ranked[0]["semantic_similarity"] == pytest.approx(1.0, abs=1e-3)
 
-    def test_load_jpeg(self):
-        """Should load JPEG bytes into a PIL Image."""
-        img = create_test_image()
-        data = image_to_bytes(img)
-        loaded = load_image_from_bytes(data)
-        assert isinstance(loaded, Image.Image)
-        assert loaded.mode == "RGB"
+        # Apply cull decision & undo atomically
+        applied = db.apply_updates_with_undo(
+            action="cull_apply",
+            summary="Pick p1, reject p2",
+            updates=[
+                {"id": "p1", "pick_status": "picked", "rating": 5},
+                {"id": "p2", "pick_status": "rejected", "rating": 1},
+            ],
+        )
+        assert applied == 2
+        assert db.get_summary_stats()["picked"] == 1
+        assert db.get_summary_stats()["rejected"] == 1
 
-    def test_load_returns_correct_size(self):
-        """Loaded image should have the original dimensions."""
-        img = create_test_image(400, 300)
-        data = image_to_bytes(img)
-        loaded = load_image_from_bytes(data)
-        assert loaded.size == (400, 300)
+        undone = db.undo_last()
+        assert undone is not None
+        assert undone["reverted_action"] == "cull_apply"
+        assert db.get_summary_stats()["picked"] == 0
+        assert db.get_summary_stats()["rejected"] == 0
+        db.close()
 
 
-# =============================================================================
-# Integration Tests (API)
-# =============================================================================
+class TestSmartCullingAndMMR:
+    def test_target_count_defect_filter_and_burst_dedup(self):
+        photos = [
+            {"id": "a1", "score": 90.0, "flags": [], "embedding": [1.0, 0.0, 0.0]},
+            {"id": "a2", "score": 88.0, "flags": [], "embedding": [0.99, 0.05, 0.0]},  # Burst dup of a1
+            {"id": "b1", "score": 82.0, "flags": [], "embedding": [0.0, 1.0, 0.0]},
+            {"id": "c1", "score": 78.0, "flags": [], "embedding": [0.0, 0.0, 1.0]},
+            {"id": "bad", "score": 95.0, "flags": ["eyes_closed"], "embedding": [0.5, 0.5, 0.0]},
+        ]
+        plan = plan_smart_cull(photos, target_count=2, dedupe_bursts=True, burst_threshold=0.92)
+        assert "bad" in plan["rejected_ids"]
+        assert plan["rejection_breakdown"]["eyes_closed"] == 1
+        assert plan["rejection_breakdown"]["burst_duplicate"] == 1
+        assert plan["picked_count"] == 2
+        assert "a1" in plan["picked_ids"]
+        assert "a2" not in plan["picked_ids"]
+        # Close tie between a1 (90) and a2 (88) should be surfaced for human review
+        assert len(plan["needs_review_groups"]) == 1
+
+
+class TestTier0RetouchAndXMP:
+    def test_tier0_preserves_full_resolution(self):
+        img = create_sharp_pattern_image(640, 480)
+        out, meta = retouch_portrait_tier0(img, face_landmarks_list=[], params=Tier0RetouchParams())
+        assert out.size == (640, 480)
+        assert meta["identity_preserved"] is True
+
+    def test_composite_with_face_lock_preserves_original_resolution(self):
+        orig = create_sharp_pattern_image(800, 600)
+        small_edit = create_test_image(256, 192, color="green")
+        merged = composite_with_face_lock(orig, small_edit, face_landmarks_list=[], protect_faces=True)
+        assert merged.size == (800, 600)
+
+    def test_xmp_sidecar_export(self, tmp_path: Path):
+        photo_file = tmp_path / "DSC0001.ARW"
+        photo_file.write_bytes(b"fake-raw")
+        res = write_xmp_for_photos(
+            [
+                {
+                    "id": "p1",
+                    "name": "DSC0001.ARW",
+                    "file_path": str(photo_file),
+                    "score": 91.2,
+                    "pick_status": "picked",
+                    "flags": [],
+                    "reason": "Sharp eyes & warm golden hour",
+                }
+            ]
+        )
+        assert res["written_count"] == 1
+        xmp_path = tmp_path / "DSC0001.xmp"
+        assert xmp_path.is_file()
+        xml = xmp_path.read_text(encoding="utf-8")
+        assert 'xmp:Rating="5"' in xml
+        assert 'xmp:Label="Green"' in xml
+        assert "Sharp eyes" in xml
+        assert score_to_star_rating(92.0) == 5
+        assert "PhotoRank AI 2.0" in build_xmp_xml(rating=4, label="Green")
+
 
 @pytest.fixture
-def client():
-    """Create a test client for the FastAPI app with scorer initialized."""
-    from httpx import AsyncClient, ASGITransport
+def api_client(shared_scorer, tmp_path: Path):
+    from httpx import ASGITransport, AsyncClient
     import server as server_module
-    from server import app
 
-    # Manually initialize the scorer since lifespan doesn't run in test mode
-    server_module.scorer = CombinedScorer()
-
-    transport = ASGITransport(app=app)
+    server_module.scorer = shared_scorer
+    server_module.catalog = CatalogDB(str(tmp_path / "test_catalog.db"))
+    transport = ASGITransport(app=server_module.app)
     return AsyncClient(transport=transport, base_url="http://test")
 
 
 @pytest.mark.asyncio
-async def test_health_endpoint(client):
-    """GET /health should return 200."""
-    async with client as c:
-        response = await c.get("/health")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["status"] == "ok"
-    assert "models_loaded" in data
+async def test_v2_end_to_end_api(api_client, tmp_path: Path):
+    img1 = image_to_bytes(create_sharp_pattern_image())
+    img2 = image_to_bytes(create_test_image(color="black"))
 
+    async with api_client as c:
+        # 1. Health
+        h = await c.get("/health")
+        assert h.status_code == 200
+        assert h.json()["version"] == "2.0.0"
 
-@pytest.mark.asyncio
-async def test_score_single_photo(client):
-    """POST /api/score with one image should return valid result."""
-    img = create_test_image()
-    img_bytes = image_to_bytes(img)
-
-    async with client as c:
-        response = await c.post(
+        # 2. Score batch (persists to SQLite catalog automatically)
+        resp = await c.post(
             "/api/score",
-            files=[("files", ("test.jpg", img_bytes, "image/jpeg"))],
-            data={"file_ids": "photo-1"},
+            files=[
+                ("files", ("good.jpg", img1, "image/jpeg")),
+                ("files", ("dark.jpg", img2, "image/jpeg")),
+            ],
+            data={"file_ids": ["p-good", "p-dark"], "lang": "zh"},
         )
+        assert resp.status_code == 200
+        results = resp.json()["results"]
+        assert len(results) == 2
+        assert "综合" in results[0]["reason"]
 
-    assert response.status_code == 200
-    data = response.json()
-    assert "results" in data
-    assert len(data["results"]) == 1
-    assert data["results"][0]["file_id"] == "photo-1"
-    assert 0.0 <= data["results"][0]["score"] <= 100.0
-    assert len(data["results"][0]["reason"]) > 0
+        # 3. Semantic search
+        s_resp = await c.post("/api/v2/catalog/search", json={"query": "bright colorful pattern", "min_similarity": -1.0})
+        assert s_resp.status_code == 200
+        assert s_resp.json()["count"] >= 1
 
+        # 4. Cull plan + apply + undo
+        plan_resp = await c.post("/api/v2/cull/plan", json={"target_count": 1})
+        assert plan_resp.status_code == 200
+        plan = plan_resp.json()
+        assert plan["picked_count"] == 1
 
-@pytest.mark.asyncio
-async def test_score_batch_photos(client):
-    """POST /api/score with multiple images should return results for all."""
-    images = [
-        ("test1.jpg", image_to_bytes(create_test_image(color="red"))),
-        ("test2.jpg", image_to_bytes(create_gradient_image())),
-    ]
-    ids = ["photo-1", "photo-2"]
-
-    async with client as c:
-        response = await c.post(
-            "/api/score",
-            files=[("files", (name, data, "image/jpeg")) for name, data in images],
-            data={"file_ids": ids},
+        apply_resp = await c.post(
+            "/api/v2/cull/apply",
+            json={"picked_ids": plan["picked_ids"], "rejected_ids": plan["rejected_ids"]},
         )
+        assert apply_resp.status_code == 200
+        assert apply_resp.json()["stats"]["picked"] == 1
 
-    assert response.status_code == 200
-    data = response.json()
-    assert len(data["results"]) == 2
-    result_ids = [r["file_id"] for r in data["results"]]
-    assert "photo-1" in result_ids
-    assert "photo-2" in result_ids
+        undo_resp = await c.post("/api/v2/history/undo")
+        assert undo_resp.status_code == 200
+        assert undo_resp.json()["undone"] is True
+        assert undo_resp.json()["stats"]["picked"] == 0
+
+        # 5. Tier 0 local portrait retouch
+        r0 = await c.post("/api/v2/retouch/tier0", files={"file": ("good.jpg", img1, "image/jpeg")})
+        assert r0.status_code == 200
+        assert r0.headers["content-type"] == "image/jpeg"
+        assert len(r0.content) > 1000
+
+        # 6. XMP Export to temp dir
+        xmp_resp = await c.post(
+            "/api/v2/export/xmp",
+            json={"output_dir": str(tmp_path / "xmp_out")},
+        )
+        assert xmp_resp.status_code == 200
+        assert xmp_resp.json()["written_count"] == 2

@@ -227,9 +227,14 @@ function startPythonBackend() {
         return;
     }
 
-    const serverPath = path.join(__dirname, '..', 'backend', 'server.py');
-    pythonProcess = spawn('python3', [serverPath], {
-        cwd: path.join(__dirname, '..', 'backend'),
+    const backendDir = path.join(__dirname, '..', 'backend');
+    const serverPath = path.join(backendDir, 'server.py');
+    const venvPython = path.join(backendDir, 'venv', 'bin', 'python');
+    const pythonCmd = fs.existsSync(venvPython) ? venvPython : 'python3';
+
+    console.log(`[Electron] Starting Python v2 backend via: ${pythonCmd}`);
+    pythonProcess = spawn(pythonCmd, [serverPath], {
+        cwd: backendDir,
         stdio: ['ignore', 'pipe', 'pipe'],
     });
 

@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
-import { X, Key, ExternalLink, Check, ShieldCheck, Globe, Cpu } from 'lucide-react';
+import { X, Key, ExternalLink, Check, ShieldCheck, Globe, Cpu, Plug, Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useTranslation, type Locale } from '@/i18n';
 import { getProviderType, setProviderType, type ProviderType } from '@/lib/ai-provider';
+import { checkComfyUIStatus, getComfyUIUrl, setComfyUIUrl, type ComfyUIStatus } from '@/lib/local-scorer';
 
 interface SettingsModalProps {
     isOpen: boolean;
@@ -10,7 +11,6 @@ interface SettingsModalProps {
     onOpenAdmin?: () => void;
 }
 
-// Storage keys per provider
 const GEMINI_STORAGE_KEY = 'photorank_gemini_api_key';
 const QWEN_STORAGE_KEY = 'photorank_dashscope_api_key';
 
@@ -26,12 +26,19 @@ export function SettingsModal({ isOpen, onClose, onOpenAdmin }: SettingsModalPro
     const [saved, setSaved] = useState(false);
     const [provider, setProvider] = useState<ProviderType>(getProviderType);
 
+    // Tier 2 optional local ComfyUI config
+    const [comfyUrl, setComfyUrl] = useState(getComfyUIUrl);
+    const [comfyStatus, setComfyStatus] = useState<ComfyUIStatus | null>(null);
+    const [testingComfy, setTestingComfy] = useState(false);
+
     useEffect(() => {
         if (isOpen) {
             const p = getProviderType();
             setProvider(p);
             const storageKey = p === 'qwen' ? QWEN_STORAGE_KEY : GEMINI_STORAGE_KEY;
             setApiKey(localStorage.getItem(storageKey) || '');
+            setComfyUrl(getComfyUIUrl());
+            setComfyStatus(null);
             setSaved(false);
         }
     }, [isOpen]);
@@ -61,11 +68,23 @@ export function SettingsModal({ isOpen, onClose, onOpenAdmin }: SettingsModalPro
     const handleProviderChange = (newProvider: ProviderType) => {
         setProvider(newProvider);
         setProviderType(newProvider);
-        // Load the API key for the new provider
         const storageKey = newProvider === 'qwen' ? QWEN_STORAGE_KEY : GEMINI_STORAGE_KEY;
         setApiKey(localStorage.getItem(storageKey) || '');
         setSaved(false);
         window.dispatchEvent(new CustomEvent('api-key-changed'));
+    };
+
+    const handleTestComfy = async () => {
+        setComfyUIUrl(comfyUrl);
+        setTestingComfy(true);
+        try {
+            const st = await checkComfyUIStatus(comfyUrl);
+            setComfyStatus(st);
+        } catch {
+            setComfyStatus({ connected: false, url: comfyUrl, error: 'Backend unreachable' });
+        } finally {
+            setTestingComfy(false);
+        }
     };
 
     const apiKeyLabel = isQwen ? t('settings.qwenApiKeyLabel') : t('settings.apiKeyLabel');
@@ -77,37 +96,33 @@ export function SettingsModal({ isOpen, onClose, onOpenAdmin }: SettingsModalPro
     const proMeta = isQwen ? t('settings.qwenProMeta') : t('settings.proMeta');
 
     return (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={onClose}>
+        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={onClose}>
             <div
-                className="bg-[#1A1A1A] border border-[#333] rounded-2xl w-full max-w-lg shadow-2xl max-h-[90vh] overflow-y-auto"
+                className="bg-[#161619] border border-white/10 rounded-2xl w-full max-w-lg shadow-2xl max-h-[90vh] overflow-y-auto"
                 onClick={e => e.stopPropagation()}
             >
-                {/* Header */}
-                <div className="flex items-center justify-between p-5 border-b border-[#262626]">
-                    <h2 className="text-lg font-bold text-white">{t('settings.title')}</h2>
-                    <button onClick={onClose} className="p-1.5 hover:bg-[#333] rounded-lg text-gray-400 hover:text-white transition-colors">
+                <div className="flex items-center justify-between p-5 border-b border-white/[0.07]">
+                    <h2 className="text-base font-bold text-white">{t('settings.title')}</h2>
+                    <button onClick={onClose} className="p-1.5 hover:bg-white/10 rounded-lg text-gray-400 hover:text-white transition-colors">
                         <X size={18} />
                     </button>
                 </div>
 
-                {/* Content */}
                 <div className="p-5 space-y-5">
-                    {/* Language Selector */}
-                    <div className="space-y-3">
+                    {/* Language */}
+                    <div className="space-y-2.5">
                         <div className="flex items-center gap-2">
-                            <Globe size={16} className="text-cyan-400" />
-                            <label className="text-sm font-semibold text-white">{t('settings.language')}</label>
+                            <Globe size={15} className="text-cyan-400" />
+                            <label className="text-xs font-semibold text-white uppercase tracking-wider">{t('settings.language')}</label>
                         </div>
-                        <div className="flex items-center bg-[#0F0F0F] p-1 rounded-lg border border-[#333]">
+                        <div className="flex items-center bg-[#0D0D0F] p-1 rounded-lg border border-white/10">
                             {([['en', 'English'], ['zh', '中文']] as [Locale, string][]).map(([code, label]) => (
                                 <button
                                     key={code}
                                     onClick={() => setLocale(code)}
                                     className={cn(
-                                        "flex-1 px-4 py-2 rounded-md text-sm font-semibold transition-all",
-                                        locale === code
-                                            ? "bg-[#2d2d2d] text-white shadow-sm ring-1 ring-white/10"
-                                            : "text-gray-500 hover:text-gray-300"
+                                        "flex-1 px-4 py-1.5 rounded-md text-xs font-semibold transition-all",
+                                        locale === code ? "bg-[#26262C] text-white shadow-sm" : "text-gray-500 hover:text-gray-300"
                                     )}
                                 >
                                     {label}
@@ -116,24 +131,22 @@ export function SettingsModal({ isOpen, onClose, onOpenAdmin }: SettingsModalPro
                         </div>
                     </div>
 
-                    <hr className="border-[#262626]" />
+                    <hr className="border-white/[0.07]" />
 
-                    {/* AI Provider Selector */}
-                    <div className="space-y-3">
+                    {/* Cloud AI Provider */}
+                    <div className="space-y-2.5">
                         <div className="flex items-center gap-2">
-                            <Cpu size={16} className="text-violet-400" />
-                            <label className="text-sm font-semibold text-white">{t('settings.provider')}</label>
+                            <Cpu size={15} className="text-violet-400" />
+                            <label className="text-xs font-semibold text-white uppercase tracking-wider">{t('settings.provider')}</label>
                         </div>
-                        <div className="flex items-center bg-[#0F0F0F] p-1 rounded-lg border border-[#333]">
+                        <div className="flex items-center bg-[#0D0D0F] p-1 rounded-lg border border-white/10">
                             {([['gemini', t('settings.providerGemini')], ['qwen', t('settings.providerQwen')]] as [ProviderType, string][]).map(([type, label]) => (
                                 <button
                                     key={type}
                                     onClick={() => handleProviderChange(type)}
                                     className={cn(
-                                        "flex-1 px-4 py-2 rounded-md text-sm font-semibold transition-all",
-                                        provider === type
-                                            ? "bg-[#2d2d2d] text-white shadow-sm ring-1 ring-white/10"
-                                            : "text-gray-500 hover:text-gray-300"
+                                        "flex-1 px-3 py-1.5 rounded-md text-xs font-semibold transition-all",
+                                        provider === type ? "bg-[#26262C] text-white shadow-sm" : "text-gray-500 hover:text-gray-300"
                                     )}
                                 >
                                     {label}
@@ -142,113 +155,123 @@ export function SettingsModal({ isOpen, onClose, onOpenAdmin }: SettingsModalPro
                         </div>
                     </div>
 
-                    <hr className="border-[#262626]" />
-
                     {/* API Key */}
-                    <div className="space-y-3">
+                    <div className="space-y-2.5">
                         <div className="flex items-center gap-2">
-                            <Key size={16} className="text-blue-400" />
-                            <label className="text-sm font-semibold text-white">{apiKeyLabel}</label>
+                            <Key size={15} className="text-blue-400" />
+                            <label className="text-xs font-semibold text-white">{apiKeyLabel}</label>
                             {hasKey && (
-                                <span className="text-[10px] font-bold text-green-400 bg-green-500/10 px-2 py-0.5 rounded-full border border-green-500/20">
+                                <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
                                     {t('settings.apiKeyActive')}
                                 </span>
                             )}
                         </div>
-                        <p className="text-xs text-gray-400 leading-relaxed">
-                            {t('settings.apiKeyDescription')
-                                .replace('{fast}', '')
-                                .replace('{pro}', '')
-                                .split('')
-                                .length > 0 && (
-                                    <>
-                                        {locale === 'zh' ? (
-                                            <>用于<strong className="text-blue-400">{t('settings.fast')}</strong>和<strong className="text-purple-400">{t('settings.pro')}</strong>增强模式。AI 评分不需要此密钥。</>
-                                        ) : (
-                                            <>Required for <strong className="text-blue-400">{t('settings.fast')}</strong> and <strong className="text-purple-400">{t('settings.pro')}</strong> enhancement modes. Not needed for AI scoring.</>
-                                        )}
-                                    </>
-                                )}
-                        </p>
-                        <div className="relative">
-                            <input
-                                type="password"
-                                value={apiKey}
-                                onChange={e => { setApiKey(e.target.value); setSaved(false); }}
-                                placeholder={envKey ? `••••••••  (${t('settings.apiKeyUsingEnv').split('.')[0]})` : t('settings.apiKeyPlaceholder')}
-                                className="w-full bg-[#0F0F0F] border border-[#333] rounded-lg px-4 py-2.5 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30 transition-all font-mono"
-                            />
-                        </div>
-                        {envKey && !apiKey && (
-                            <p className="text-[11px] text-gray-500">
-                                {t('settings.apiKeyUsingEnv')}
-                            </p>
-                        )}
-
+                        <input
+                            type="password"
+                            value={apiKey}
+                            onChange={e => { setApiKey(e.target.value); setSaved(false); }}
+                            placeholder={envKey ? `•••••••• (${t('settings.apiKeyUsingEnv').split('.')[0]})` : t('settings.apiKeyPlaceholder')}
+                            className="w-full bg-[#0D0D0F] border border-white/10 rounded-lg px-3.5 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 font-mono"
+                        />
                         <div className="flex items-center gap-3">
                             <button
                                 onClick={handleSave}
                                 className={cn(
-                                    "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all",
-                                    saved
-                                        ? "bg-green-600 text-white"
-                                        : "bg-blue-600 hover:bg-blue-500 text-white active:scale-95"
+                                    "flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all",
+                                    saved ? "bg-emerald-600 text-white" : "bg-blue-600 hover:bg-blue-500 text-white active:scale-95"
                                 )}
                             >
-                                {saved ? <><Check size={14} /> {t('settings.saved')}</> : t('settings.saveKey')}
+                                {saved ? <><Check size={13} /> {t('settings.saved')}</> : t('settings.saveKey')}
                             </button>
                             <a
                                 href={apiKeyLink}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="flex items-center gap-1.5 text-xs text-gray-400 hover:text-blue-400 transition-colors"
+                                className="flex items-center gap-1 text-xs text-gray-400 hover:text-blue-400 transition-colors"
                             >
-                                <ExternalLink size={12} />
+                                <ExternalLink size={11} />
                                 {apiKeyLinkText}
                             </a>
                         </div>
                     </div>
 
-                    {/* Divider */}
-                    <hr className="border-[#262626]" />
+                    <hr className="border-white/[0.07]" />
 
-                    {/* Mode Comparison */}
-                    <div className="space-y-3">
-                        <h3 className="text-sm font-semibold text-white">{t('settings.enhancementModes')}</h3>
-                        <div className="grid grid-cols-2 gap-2 text-[11px]">
-                            <div className="bg-[#0F0F0F] border border-blue-500/20 rounded-lg p-3 space-y-1">
-                                <div className="font-bold text-blue-400">{t('settings.fast')}</div>
-                                <div className="text-gray-400">{fastDesc}</div>
-                                <div className="text-blue-400 font-semibold mt-2">{fastMeta}</div>
+                    {/* Tier 2 Optional Local ComfyUI */}
+                    <div className="space-y-2.5">
+                        <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                                <Plug size={15} className="text-amber-400" />
+                                <label className="text-xs font-semibold text-white">{t('settings.comfyTitle')}</label>
                             </div>
-                            <div className="bg-[#0F0F0F] border border-purple-500/20 rounded-lg p-3 space-y-1">
-                                <div className="font-bold text-purple-400">{t('settings.pro')}</div>
+                            {comfyStatus && (
+                                <span className={cn(
+                                    "text-[10px] font-bold px-2 py-0.5 rounded-full border",
+                                    comfyStatus.connected
+                                        ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/20"
+                                        : "text-gray-400 bg-white/5 border-white/10"
+                                )}>
+                                    {comfyStatus.connected
+                                        ? `${t('settings.comfyConnected')}${comfyStatus.supports_ic_light ? ' · IC-Light ✓' : ''}`
+                                        : t('settings.comfyDisconnected')}
+                                </span>
+                            )}
+                        </div>
+                        <p className="text-[11px] text-gray-400 leading-relaxed">{t('settings.comfyDesc')}</p>
+                        <div className="flex gap-2">
+                            <input
+                                type="text"
+                                value={comfyUrl}
+                                onChange={e => { setComfyUrl(e.target.value); setComfyUIUrl(e.target.value); }}
+                                placeholder="http://127.0.0.1:8188"
+                                className="flex-1 bg-[#0D0D0F] border border-white/10 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-amber-500/60"
+                            />
+                            <button
+                                onClick={handleTestComfy}
+                                disabled={testingComfy}
+                                className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-white/[0.06] hover:bg-white/10 text-gray-200 border border-white/10 transition-colors"
+                            >
+                                {testingComfy ? <Loader2 size={12} className="animate-spin" /> : null}
+                                {t('settings.comfyTest')}
+                            </button>
+                        </div>
+                    </div>
+
+                    <hr className="border-white/[0.07]" />
+
+                    {/* Retouch Tier Overview */}
+                    <div className="space-y-2.5">
+                        <h3 className="text-xs font-semibold text-white uppercase tracking-wider">{t('settings.enhancementModes')}</h3>
+                        <div className="grid grid-cols-2 gap-2 text-[11px]">
+                            <div className="bg-[#0D0D0F] border border-emerald-500/20 rounded-lg p-3 space-y-1">
+                                <div className="font-bold text-emerald-400">{t('settings.fast')}</div>
+                                <div className="text-gray-400">{fastDesc}</div>
+                                <div className="text-emerald-400 font-semibold pt-1">{fastMeta}</div>
+                            </div>
+                            <div className="bg-[#0D0D0F] border border-blue-500/20 rounded-lg p-3 space-y-1">
+                                <div className="font-bold text-blue-400">{t('settings.pro')}</div>
                                 <div className="text-gray-400">{proDesc}</div>
-                                <div className="text-purple-400 font-semibold mt-2">{proMeta}</div>
+                                <div className="text-blue-400 font-semibold pt-1">{proMeta}</div>
                             </div>
                         </div>
                     </div>
 
-                    {/* Divider */}
-                    <hr className="border-[#262626]" />
-
-                    {/* Admin Dashboard */}
                     {onOpenAdmin && (
-                        <div className="space-y-3">
-                            <h3 className="text-sm font-semibold text-white">{t('settings.advanced')}</h3>
+                        <>
+                            <hr className="border-white/[0.07]" />
                             <button
                                 onClick={() => { onClose(); onOpenAdmin(); }}
-                                className="w-full flex items-center gap-3 bg-[#0F0F0F] hover:bg-[#1F1F1F] border border-[#333] hover:border-amber-500/30 rounded-lg p-3 transition-all group"
+                                className="w-full flex items-center gap-3 bg-[#0D0D0F] hover:bg-[#1B1B20] border border-white/10 hover:border-amber-500/30 rounded-lg p-3 transition-all"
                             >
-                                <div className="w-8 h-8 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center group-hover:bg-amber-500/20 transition-colors">
-                                    <ShieldCheck size={16} className="text-amber-400" />
+                                <div className="w-8 h-8 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center">
+                                    <ShieldCheck size={15} className="text-amber-400" />
                                 </div>
                                 <div className="text-left">
-                                    <div className="text-sm font-semibold text-white">{t('settings.adminDashboard')}</div>
+                                    <div className="text-xs font-semibold text-white">{t('settings.adminDashboard')}</div>
                                     <div className="text-[11px] text-gray-500">{t('settings.adminDesc')}</div>
                                 </div>
                             </button>
-                        </div>
+                        </>
                     )}
                 </div>
             </div>

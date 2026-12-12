@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { db, resetDatabase } from '@/lib/db';
+import { db, resetDatabase, type PhotoMetadata } from '@/lib/db';
 import { analyzePhotosBatch, AIEngine } from '@/lib/local-scorer';
 import { logger } from '@/lib/logger';
 import { toast } from 'sonner';
@@ -145,17 +145,15 @@ export function useAIPipeline(paused = false, engine: AIEngine = 'local-fast') {
 
                     // Execute logic inline (awaiting it)
                     // 1. Separate valid items from invalid ones (missing blob or size 0)
-                    const validItems: { id: string, blob?: Blob, path?: string }[] = [];
+                    const validItems: { id: string, name?: string, blob?: Blob, path?: string }[] = [];
                     const invalidIds: string[] = [];
 
                     tasks.forEach(t => {
-                        // DB stores ArrayBuffer; convert to Blob for API consumption
                         let blobToUse: Blob | undefined;
                         const bufToUse = t.analysisBlob || t.previewBlob || t.originalBlob;
                         if (bufToUse && bufToUse instanceof ArrayBuffer && bufToUse.byteLength > 0) {
                             blobToUse = new Blob([bufToUse], { type: 'image/jpeg' });
                         } else if (bufToUse && bufToUse instanceof Blob && bufToUse.size > 0) {
-                            // Legacy fallback (data written before migration)
                             blobToUse = bufToUse as Blob;
                         }
                         const absolutePath = t.filePath;
@@ -163,6 +161,7 @@ export function useAIPipeline(paused = false, engine: AIEngine = 'local-fast') {
                         if (blobToUse || absolutePath) {
                             validItems.push({
                                 id: t.id,
+                                name: t.name,
                                 blob: blobToUse,
                                 path: absolutePath
                             });
@@ -204,8 +203,18 @@ export function useAIPipeline(paused = false, engine: AIEngine = 'local-fast') {
                                         const fullRecord = await db.photos.get(item.id);
                                         const isEnhanced = !!fullRecord?.originalBlob;
 
-                                        const updatePayload: Record<string, any> = {
+                                        const updatePayload: Partial<PhotoMetadata> = {
                                             score: parseFloat(String(res.score)) || 0,
+                                            techScore: res.tech_score,
+                                            aesScore: res.aes_score,
+                                            faceScore: res.face_score,
+                                            faceCount: res.face_count ?? 0,
+                                            faceBoxes: res.face_boxes ?? [],
+                                            eyeBlinkScore: res.eye_blink_score ?? 0,
+                                            smileScore: res.smile_score ?? 0,
+                                            eyeSharpness: res.eye_sharpness ?? 0,
+                                            isUtility: res.is_utility ?? false,
+                                            flags: res.flags ?? [],
                                             reason: res.reason || "No reason provided",
                                             tags: res.tags,
                                             clip_embedding: res.clip_embedding,
