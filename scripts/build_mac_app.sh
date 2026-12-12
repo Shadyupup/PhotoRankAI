@@ -39,8 +39,45 @@ rm -rf build dist
   --hidden-import uvicorn.lifespan.on \
   --hidden-import rawpy \
   --hidden-import mediapipe \
+  --hidden-import sentencepiece \
+  --hidden-import huggingface_hub \
+  --collect-binaries rawpy \
+  --collect-binaries torchvision \
+  --collect-submodules torchvision \
   --collect-submodules mediapipe \
+  --collect-binaries mediapipe \
   --collect-data mediapipe \
+  --collect-all kernels \
+  --copy-metadata kernels \
+  --collect-data tokenizers \
+  --collect-submodules Vision \
+  --collect-binaries Vision \
+  --collect-submodules Quartz \
+  --collect-binaries Quartz \
+  --collect-submodules Foundation \
+  --collect-binaries Foundation \
+  --collect-submodules CoreFoundation \
+  --collect-binaries CoreFoundation \
+  --collect-submodules objc \
+  --collect-binaries objc \
+  --collect-submodules transformers.models.siglip2 \
+  --collect-submodules transformers.models.siglip \
+  --collect-submodules transformers.models.clip \
+  --collect-submodules transformers.models.auto \
+  --collect-submodules transformers.models.gemma \
+  --collect-data transformers \
+  --copy-metadata torch \
+  --copy-metadata torchvision \
+  --copy-metadata transformers \
+  --copy-metadata tokenizers \
+  --copy-metadata huggingface-hub \
+  --copy-metadata safetensors \
+  --copy-metadata regex \
+  --copy-metadata httpx \
+  --copy-metadata tqdm \
+  --copy-metadata packaging \
+  --copy-metadata filelock \
+  --copy-metadata numpy \
   server.py
 
 echo "==> [3/4] Building React + TypeScript frontend..."
@@ -48,7 +85,7 @@ cd "$ROOT_DIR"
 npm run build
 
 echo "==> [4/4] Packaging standalone macOS .app & .dmg via electron-builder..."
-npx electron-builder --mac
+npx electron-builder --mac --arm64
 
 echo ""
 echo "✅ Build complete! Standalone artifacts are in: $ROOT_DIR/release"

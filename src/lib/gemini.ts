@@ -9,8 +9,9 @@ import { Background, GoogleGenAI, ImageTask, ThinkingLevel, Type } from "@google
 import type { Part } from "@google/genai";
 import { logger } from "./logger";
 
-// 2026 Frontier Model IDs
+// 2026 Frontier Model IDs (with automatic fallback for preview/quota resilience)
 export const PLANNER_MODEL = "gemini-4-neon";
+export const PLANNER_FALLBACK_MODEL = "gemini-3.1-pro-preview";
 export const IMAGE_MODEL = "gemini-nano-banana-3";
 export const IMAGE_FALLBACK_MODEL = "gemini-3.1-flash-image-preview";
 
@@ -101,22 +102,40 @@ export async function generateStructuredJSON<T>(
     const modelName = options.model || PLANNER_MODEL;
     const parts = await buildParts(inputs);
 
-    const response = await getGenAI().models.generateContent({
-        model: modelName,
-        contents: [{ role: "user", parts }],
-        config: {
-            systemInstruction: options.systemInstruction,
-            responseMimeType: "application/json",
-            responseSchema: options.responseSchema,
-            thinkingConfig: {
-                thinkingLevel: options.thinkingLevel ?? ThinkingLevel.LOW,
+    const callModel = async (targetModel: string) => {
+        const response = await getGenAI().models.generateContent({
+            model: targetModel,
+            contents: [{ role: "user", parts }],
+            config: {
+                systemInstruction: options.systemInstruction,
+                responseMimeType: "application/json",
+                responseSchema: options.responseSchema,
+                thinkingConfig: {
+                    thinkingLevel: options.thinkingLevel ?? ThinkingLevel.LOW,
+                },
             },
-        },
-    });
+        });
+        const text = response.text || "{}";
+        const cleaned = text.replace(/```json/gi, "").replace(/```/g, "").trim();
+        return JSON.parse(cleaned) as T;
+    };
 
-    const text = response.text || "{}";
-    const cleaned = text.replace(/```json/gi, "").replace(/```/g, "").trim();
-    return JSON.parse(cleaned) as T;
+    try {
+        return await callModel(modelName);
+    } catch (error: unknown) {
+        const errStr = String(error).toLowerCase();
+        const isFallbackable =
+            errStr.includes("429") ||
+            errStr.includes("503") ||
+            errStr.includes("404") ||
+            errStr.includes("not found") ||
+            errStr.includes("quota");
+        if (modelName === PLANNER_MODEL && isFallbackable) {
+            logger.warn(`[Gemini 4 Neon] Falling back from ${modelName} to ${PLANNER_FALLBACK_MODEL}...`);
+            return await callModel(PLANNER_FALLBACK_MODEL);
+        }
+        throw error;
+    }
 }
 
 export interface NanoBananaOptions {
