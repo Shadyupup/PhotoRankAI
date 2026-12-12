@@ -1,8 +1,24 @@
 import { useEffect, useState, useRef } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '@/lib/db';
-import { X, Sparkles, Loader2, Crown, Zap, Diamond, ArrowLeftRight, RefreshCw, ArrowLeft } from 'lucide-react';
-import { LOCAL_SCORER_URL } from '@/lib/local-scorer';
+import { db, type RetouchTier } from '@/lib/db';
+import {
+    X,
+    Sparkles,
+    Loader2,
+    Crown,
+    Shield,
+    Wand2,
+    Layers,
+    Sun,
+    ArrowLeftRight,
+    RefreshCw,
+    ArrowLeft,
+    EyeOff,
+    Smile,
+    SlidersHorizontal,
+    Maximize2,
+} from 'lucide-react';
+import { LOCAL_SCORER_URL, type Tier0RetouchOptions } from '@/lib/local-scorer';
 import { cn } from '@/lib/utils';
 import { useAutoOptimizer } from '@/hooks/useAutoOptimizer';
 import { ComparisonSlider } from './ComparisonSlider';
@@ -17,30 +33,36 @@ interface PhotoDetailModalProps {
 export function PhotoDetailModal({ photoId, onClose }: PhotoDetailModalProps) {
     const photo = useLiveQuery(() => db.photos.get(photoId), [photoId]);
     const { startOptimization, isOptimizing } = useAutoOptimizer();
-    const { t } = useTranslation();
+    const { t, locale } = useTranslation();
+    const isZh = locale === 'zh';
 
-    // Image URL state
     const [currentSrc, setCurrentSrc] = useState<string | null>(null);
     const [originalSrc, setOriginalSrc] = useState<string | null>(null);
 
-    // UI state
-    const [mode, setMode] = useState<'instant' | 'iterative'>('instant');
-    const [isComparing, setIsComparing] = useState(false); // Manual comparison state
+    const [mode, setMode] = useState<RetouchTier>('tier0');
+    const [instruction, setInstruction] = useState('');
+    const [showTier0Sliders, setShowTier0Sliders] = useState(false);
+    const [tier0Opts, setTier0Opts] = useState<Required<Tier0RetouchOptions>>({
+        smoothness: 0.55,
+        blemish_removal: 0.50,
+        texture_preserve: 0.85,
+        even_tone: 0.35,
+        eye_brighten: 0.25,
+        global_tone: 0.20,
+    });
+    const [isComparing, setIsComparing] = useState(false);
 
-    // Comparison axis position state (Controlled)
     const [sliderPosition, setSliderPosition] = useState(50);
     const prevSliderPositionRef = useRef(50);
 
-    // Image loading logic
     useEffect(() => {
         if (!photo) return;
-
         let url1 = '';
         let url2 = '';
 
         const loadContent = async () => {
             try {
-                const filePath = photo.filePath || (photo.file as any)?.path || (photo as any).path;
+                const filePath = photo.filePath || (photo.file as { path?: string } | undefined)?.path;
 
                 if (photo.originalBlob && (photo.analysisBlob || photo.previewBlob)) {
                     const enhancedData = photo.analysisBlob || photo.previewBlob;
@@ -53,7 +75,7 @@ export function PhotoDetailModal({ photoId, onClose }: PhotoDetailModalProps) {
                 } else {
                     let mainBlob: Blob | undefined;
                     if (photo.handle) {
-                        try { mainBlob = await photo.handle.getFile(); } catch { /* stale handle */ }
+                        try { mainBlob = await photo.handle.getFile(); } catch { /* stale */ }
                     }
                     if (!mainBlob && photo.analysisBlob) mainBlob = new Blob([photo.analysisBlob], { type: 'image/jpeg' });
                     if (!mainBlob && photo.previewBlob) mainBlob = new Blob([photo.previewBlob], { type: 'image/jpeg' });
@@ -100,9 +122,15 @@ export function PhotoDetailModal({ photoId, onClose }: PhotoDetailModalProps) {
     const handleRevert = async () => {
         if (!photo || !photo.originalBlob) return;
         const originalScore = photo.originalScore ?? 0;
+        // Fix v1 bug: also clear enhancedFilePath and retouchTier so export uses original file again
         await db.photos.update(photo.id, {
-            analysisBlob: undefined, previewBlob: photo.originalBlob,
-            score: originalScore, originalScore: undefined, originalBlob: undefined,
+            analysisBlob: undefined,
+            previewBlob: photo.originalBlob,
+            score: originalScore,
+            originalScore: undefined,
+            originalBlob: undefined,
+            enhancedFilePath: undefined,
+            retouchTier: undefined,
             reason: t('detail.revertedReason')
         });
         toast.info(t('detail.revertTitle'), {
@@ -120,18 +148,20 @@ export function PhotoDetailModal({ photoId, onClose }: PhotoDetailModalProps) {
             return;
         }
         toast.success(hasEnhancement ? t('detail.rescoringEnhanced') : t('detail.addedToQueue'));
-        const updateData: Partial<{ status: string; score: undefined; reason: undefined; analysisBlob: ArrayBuffer }> = {
-            status: 'queued', score: undefined, reason: undefined,
+        const updateData: Partial<import('@/lib/db').PhotoMetadata> = {
+            status: 'queued',
+            score: undefined,
+            reason: undefined,
         };
         if (photo.previewBlob) updateData.analysisBlob = photo.previewBlob;
-        await db.photos.update(photo.id, updateData as any);
+        await db.photos.update(photo.id, updateData);
         window.dispatchEvent(new CustomEvent('pipeline-wakeup'));
     };
 
     if (!photo) {
         return (
             <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 backdrop-blur-md">
-                <Loader2 className="animate-spin text-white" size={48} />
+                <Loader2 className="animate-spin text-white" size={44} />
             </div>
         );
     }
@@ -139,19 +169,51 @@ export function PhotoDetailModal({ photoId, onClose }: PhotoDetailModalProps) {
     const isMasterpiece = !!photo.originalBlob;
     const canShowComparison = isMasterpiece && originalSrc && currentSrc;
     const displayScore = (isComparing && photo.originalScore) ? photo.originalScore : photo.score;
+    const flags = photo.flags || [];
+
+    const tiers: Array<{ id: RetouchTier; label: string; sub: string; icon: React.ReactNode; color: string }> = [
+        {
+            id: 'tier0',
+            label: isZh ? 'Tier 0 保毛孔' : 'Tier 0 Native',
+            sub: isZh ? '本地全分辨率 · 不改脸' : 'Local full-res · 0% drift',
+            icon: <Shield size={13} />,
+            color: 'emerald',
+        },
+        {
+            id: 'tier1',
+            label: isZh ? 'Tier 1 改背景' : 'Tier 1 Bg Clean',
+            sub: isZh ? 'Nano Banana 3 锁脸' : 'Nano Banana 3 + lock',
+            icon: <Wand2 size={13} />,
+            color: 'blue',
+        },
+        {
+            id: 'tier1-combo',
+            label: isZh ? '人景分修大片' : 'Portrait + Bg',
+            sub: isZh ? 'T0 修人 + T1 修景' : 'T0 face + T1 bg',
+            icon: <Layers size={13} />,
+            color: 'purple',
+        },
+        {
+            id: 'tier2',
+            label: isZh ? 'Tier 2 重打光' : 'Tier 2 IC-Light',
+            sub: isZh ? '本地 ComfyUI (:8188)' : 'Local ComfyUI (:8188)',
+            icon: <Sun size={13} />,
+            color: 'amber',
+        },
+    ];
+
+    const needsInstruction = mode === 'tier1' || mode === 'tier1-combo' || mode === 'tier2';
 
     return (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 backdrop-blur-md p-6"
             onMouseDown={handleBackdropMouseDown} onMouseUp={handleBackdropMouseUp}>
-            <div className="bg-[#0F0F0F] rounded-2xl overflow-hidden max-w-6xl w-full h-[85vh] flex flex-col md:flex-row shadow-2xl border border-[#262626]"
+            <div className="bg-[#0F0F11] rounded-2xl overflow-hidden max-w-6xl w-full h-[86vh] flex flex-col md:flex-row shadow-2xl border border-white/10"
                 onClick={e => e.stopPropagation()}>
-                {/* Image Section */}
-                <div className="flex-1 bg-[#050505] flex items-center justify-center relative overflow-hidden">
-                    <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-blue-900/10 via-transparent to-transparent pointer-events-none" />
-
+                {/* Image Stage */}
+                <div className="flex-1 bg-[#050506] flex items-center justify-center relative overflow-hidden">
                     <button onClick={onClose}
-                        className="absolute top-4 left-4 z-10 flex items-center gap-1.5 px-3 py-2 rounded-lg bg-black/60 backdrop-blur-md text-white text-sm font-medium hover:bg-black/80 transition-colors border border-white/10">
-                        <ArrowLeft size={16} />
+                        className="absolute top-4 left-4 z-10 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-black/60 backdrop-blur-md text-white text-xs font-medium hover:bg-black/80 transition-colors border border-white/10">
+                        <ArrowLeft size={14} />
                         {t('detail.back')}
                     </button>
 
@@ -161,127 +223,243 @@ export function PhotoDetailModal({ photoId, onClose }: PhotoDetailModalProps) {
                         ) : currentSrc ? (
                             <img src={currentSrc} alt={photo.name} className="max-w-full max-h-full object-contain shadow-2xl" />
                         ) : (
-                            <div className="text-gray-500 animate-pulse">{t('detail.loading')}</div>
+                            <div className="text-gray-500 animate-pulse text-sm">{t('detail.loading')}</div>
                         )}
                     </div>
 
                     {isMasterpiece && canShowComparison && (
-                        <div className="absolute bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-4 z-30">
+                        <div className="absolute bottom-5 left-1/2 -translate-x-1/2 flex items-center gap-2.5 z-30 max-w-[92%]">
                             <button onClick={handleRevert}
-                                className="flex items-center gap-2 px-4 py-2 bg-red-600/80 backdrop-blur-md border border-red-500/50 rounded-full text-white font-bold hover:bg-red-500 transition-all active:scale-95 select-none shadow-[0_0_15px_rgba(239,68,68,0.4)]">
-                                <X size={16} /> {t('detail.revert')}
+                                className="flex items-center gap-1.5 px-4 py-2 bg-red-600/85 backdrop-blur-md border border-red-500/40 rounded-full text-xs text-white font-bold hover:bg-red-500 transition-all active:scale-95 whitespace-nowrap shrink-0">
+                                <X size={14} /> {t('detail.revert')}
                             </button>
                             <button onMouseDown={startCompare} onMouseUp={endCompare} onMouseLeave={endCompare}
                                 onTouchStart={startCompare} onTouchEnd={endCompare}
-                                className="flex items-center gap-2 px-6 py-2 bg-black/60 backdrop-blur-md border border-white/20 rounded-full text-white font-bold hover:bg-black/80 transition-all active:scale-95 select-none shadow-lg group">
-                                <ArrowLeftRight size={16} className="group-hover:rotate-180 transition-transform duration-500" />
+                                className="flex items-center gap-1.5 px-4 py-2 bg-black/70 backdrop-blur-md border border-white/20 rounded-full text-xs text-white font-bold hover:bg-black/90 transition-all select-none whitespace-nowrap shrink-0">
+                                <ArrowLeftRight size={14} />
                                 {isComparing ? t('detail.showingOriginal') : t('detail.holdToCompare')}
                             </button>
                         </div>
                     )}
                 </div>
 
-                {/* Info Section */}
-                <div className="w-full md:w-[400px] bg-[#0F0F0F] flex flex-col border-l border-[#262626]">
-                    <div className="p-4 border-b border-[#262626] bg-[#161616] space-y-3">
-                        <div className="flex justify-between items-center">
-                            <div className="overflow-hidden mr-4">
-                                <h2 className="text-lg font-bold text-white truncate">{photo.name}</h2>
-                                <p className="text-xs text-gray-500 font-mono">{photo.status === 'scored' ? t('detail.analyzed') : t('detail.processing')}</p>
-                            </div>
-                            <button onClick={onClose} className="p-2 hover:bg-[#262626] rounded-lg text-gray-400 hover:text-white transition-colors shrink-0">
-                                <X size={20} />
-                            </button>
+                {/* Right Inspector & Three-Tier Retouch Panel */}
+                <div className="w-full md:w-[410px] bg-[#0F0F11] flex flex-col border-l border-white/10">
+                    <div className="p-4 border-b border-white/[0.07] bg-[#141417] flex justify-between items-center">
+                        <div className="overflow-hidden mr-3">
+                            <h2 className="text-sm font-bold text-white truncate">{photo.name}</h2>
+                            <p className="text-[11px] text-gray-500 font-mono">
+                                {photo.status === 'scored' ? t('detail.analyzed') : t('detail.processing')}
+                                {photo.faceCount ? ` · ${photo.faceCount} ${isZh ? '张人脸' : 'face(s)'}` : ''}
+                            </p>
                         </div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                            <div className="flex bg-black/40 rounded-lg p-1 border border-white/10">
-                                <button onClick={() => setMode('instant')}
-                                    className={cn("px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition-all",
-                                        mode === 'instant' ? "bg-[#262626] text-blue-400 shadow-sm" : "text-gray-500 hover:text-gray-300")}
-                                    title={t('detail.fastTip')}>
-                                    <Zap size={12} /> {t('detail.fast')}
-                                </button>
-                                <button onClick={() => setMode('iterative')}
-                                    className={cn("px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition-all",
-                                        mode === 'iterative' ? "bg-[#262626] text-purple-400 shadow-sm" : "text-gray-500 hover:text-gray-300")}
-                                    title={t('detail.proTip')}>
-                                    <Diamond size={12} /> {t('detail.pro')}
-                                </button>
-                            </div>
-
-                            <div className="flex items-center gap-2">
-                                <button onClick={handleRescore}
-                                    disabled={photo.status === 'queued' || photo.status === 'analyzing'}
-                                    className={cn("flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all border border-[#333] bg-[#1A1A1A] hover:bg-[#262626] text-white shadow-sm",
-                                        (photo.status === 'queued' || photo.status === 'analyzing') && "opacity-50 cursor-not-allowed",
-                                        !(photo.status === 'queued' || photo.status === 'analyzing') && "active:scale-95")}
-                                    title={t('detail.rescoreTip')}>
-                                    <RefreshCw size={12} className={cn((photo.status === 'queued' || photo.status === 'analyzing') && "animate-spin")} />
-                                    {t('detail.rescore')}
-                                </button>
-
-                                <button onClick={() => startOptimization(photo, mode)} disabled={isOptimizing}
-                                    className={cn("flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border",
-                                        isOptimizing ? "bg-gray-800 border-gray-700 text-gray-500 cursor-not-allowed"
-                                            : mode === 'instant' ? "bg-blue-600 hover:bg-blue-500 border-blue-500 text-white shadow-blue-900/20"
-                                                : "bg-purple-600 hover:bg-purple-500 border-purple-500 text-white shadow-purple-900/20",
-                                        !isOptimizing && "hover:scale-105 active:scale-95")}>
-                                    {isOptimizing ? (
-                                        <> <Loader2 size={12} className="animate-spin" /> {t('detail.processing')} </>
-                                    ) : (
-                                        <> <Sparkles size={12} /> {t('detail.enhance')} </>
-                                    )}
-                                </button>
-                            </div>
+                        <div className="flex items-center gap-1.5">
+                            <button onClick={handleRescore}
+                                disabled={photo.status === 'queued' || photo.status === 'analyzing'}
+                                title={t('detail.rescoreTip')}
+                                className="p-2 hover:bg-white/10 rounded-lg text-gray-400 hover:text-white transition-colors disabled:opacity-40">
+                                <RefreshCw size={15} className={cn((photo.status === 'queued' || photo.status === 'analyzing') && "animate-spin")} />
+                            </button>
+                            <button onClick={onClose} className="p-2 hover:bg-white/10 rounded-lg text-gray-400 hover:text-white transition-colors">
+                                <X size={17} />
+                            </button>
                         </div>
                     </div>
 
-                    <div className="flex-1 overflow-y-auto p-6 space-y-8 custom-scrollbar">
-                        <div className="flex flex-col items-center justify-center p-8 rounded-2xl bg-[#1A1A1A] border border-[#262626] shadow-inner relative overflow-hidden group">
-                            <div className={cn("absolute inset-0 bg-gradient-to-br opacity-50 transition-colors duration-500",
-                                isMasterpiece && !isComparing ? "from-yellow-600/20 to-orange-600/20" : "from-gray-500/5 to-gray-500/5")} />
-                            <div className="relative z-10 flex flex-col items-center">
-                                <span className={cn("text-6xl font-black tracking-tighter mb-2 bg-clip-text text-transparent bg-gradient-to-br transition-all duration-300",
-                                    isMasterpiece && !isComparing ? "from-yellow-300 to-amber-500"
-                                        : (displayScore || 0) >= 9 ? "from-green-400 to-emerald-600"
-                                            : (displayScore || 0) >= 7 ? "from-blue-400 to-indigo-600"
-                                                : "from-orange-400 to-red-600",
-                                    isComparing && "opacity-80 grayscale-[0.3]")}>
-                                    {displayScore ? displayScore.toFixed(1) : 'N/A'}
-                                </span>
-                                {isMasterpiece ? (
-                                    <div className="flex flex-col items-center gap-1">
-                                        <div className={cn("flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/5 border border-white/10 text-xs font-semibold uppercase tracking-widest transition-colors",
-                                            isComparing ? "text-gray-400" : "text-yellow-400")}>
-                                            <Crown size={12} /> {isComparing ? t('detail.originalScore') : t('detail.masterpieceScore')}
+                    <div className="flex-1 overflow-y-auto p-5 space-y-5 custom-scrollbar">
+                        {/* Score + v2 Sub-Metrics */}
+                        <div className="p-5 rounded-2xl bg-[#161619] border border-white/[0.07] space-y-4">
+                            <div className="flex items-center justify-between flex-wrap gap-3">
+                                <div>
+                                    <span className={cn(
+                                        "text-5xl font-black tracking-tight bg-clip-text text-transparent bg-gradient-to-br",
+                                        isMasterpiece && !isComparing ? "from-yellow-300 to-amber-500"
+                                            : (displayScore || 0) >= 80 ? "from-emerald-400 to-teal-500"
+                                                : (displayScore || 0) >= 60 ? "from-blue-400 to-indigo-500"
+                                                    : "from-orange-400 to-red-500"
+                                    )}>
+                                        {displayScore ? displayScore.toFixed(1) : 'N/A'}
+                                    </span>
+                                    <div className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-gray-400 whitespace-nowrap">
+                                        {isMasterpiece ? <Crown size={12} className="text-amber-400" /> : <Sparkles size={12} className="text-blue-400" />}
+                                        {isMasterpiece
+                                            ? (isComparing ? t('detail.originalScore') : t('detail.masterpieceScore'))
+                                            : t('detail.aiScore')}
+                                    </div>
+                                </div>
+
+                                {/* Sub-metric mini bars */}
+                                <div className="grid grid-cols-3 gap-1.5 text-center shrink-0">
+                                    <MetricPill label={isZh ? '技术' : 'Tech'} value={photo.techScore} />
+                                    <MetricPill label={isZh ? '美学' : 'Aes'} value={photo.aesScore} />
+                                    <MetricPill label={isZh ? '人脸' : 'Face'} value={photo.faceScore ?? undefined} />
+                                </div>
+                            </div>
+
+                            {/* Face & Defect Chips */}
+                            {(flags.length > 0 || Boolean(photo.smileScore && photo.smileScore >= 0.4)) && (
+                                <div className="flex flex-wrap gap-1.5 pt-2 border-t border-white/5">
+                                    {flags.map(fl => (
+                                        <span key={fl} className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-500/15 text-red-300 border border-red-500/30 text-[10px] font-semibold">
+                                            <EyeOff size={10} /> {fl}
+                                        </span>
+                                    ))}
+                                    {photo.smileScore && photo.smileScore >= 0.4 ? (
+                                        <span className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">
+                                            <Smile size={10} /> {isZh ? `微笑 ${Math.round(photo.smileScore * 100)}%` : `Smile ${Math.round(photo.smileScore * 100)}%`}
+                                        </span>
+                                    ) : null}
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Three-Tier Retouch Selector */}
+                        <div className="space-y-3">
+                            <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider">
+                                {isZh ? '人景分离三层美图' : 'Three-Tier Retouch'}
+                            </h3>
+
+                            <div className="grid grid-cols-2 gap-2">
+                                {tiers.map((tr) => {
+                                    const active = mode === tr.id;
+                                    return (
+                                        <button
+                                            key={tr.id}
+                                            onClick={() => setMode(tr.id)}
+                                            className={cn(
+                                                "text-left p-2.5 rounded-xl border transition-all",
+                                                active
+                                                    ? "bg-white/[0.08] border-blue-500/60 ring-1 ring-blue-500/30 text-white"
+                                                    : "bg-[#151518] border-white/[0.06] text-gray-400 hover:border-white/15 hover:text-gray-200"
+                                            )}
+                                        >
+                                            <div className="flex items-center gap-1.5 text-xs font-bold">
+                                                <span className={active ? "text-blue-400" : "text-gray-500"}>{tr.icon}</span>
+                                                <span className="truncate">{tr.label}</span>
+                                            </div>
+                                            <p className="text-[10px] text-gray-500 mt-1 truncate">{tr.sub}</p>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+
+                            {needsInstruction && (
+                                <input
+                                    type="text"
+                                    value={instruction}
+                                    onChange={(e) => setInstruction(e.target.value)}
+                                    placeholder={
+                                        mode === 'tier2'
+                                            ? (isZh ? '光影提示词（如：温暖日落逆光、影棚柔光箱）' : 'Lighting prompt (e.g. warm golden hour rim light)')
+                                            : (isZh ? '背景指令（留空则自动去杂物并柔和虚化背景）' : 'Background edit instruction (optional)')
+                                    }
+                                    className="w-full bg-[#151518] border border-white/10 focus:border-blue-500/60 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 outline-none"
+                                />
+                            )}
+
+                            {/* Collapsible Tier 0 Fine-Tuning Sliders */}
+                            {(mode === 'tier0' || mode === 'tier1-combo') && (
+                                <div className="bg-[#151518] border border-white/[0.06] rounded-xl overflow-hidden">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowTier0Sliders(v => !v)}
+                                        className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-medium text-gray-400 hover:text-white transition-colors"
+                                    >
+                                        <span className="flex items-center gap-1.5">
+                                            <SlidersHorizontal size={12} className="text-emerald-400" />
+                                            {isZh ? '精修强度微调（磨皮 / 毛孔 / 去瑕）' : 'Fine-tune Sliders (Skin / Pores / D&B)'}
+                                        </span>
+                                        <span className="text-[10px] font-mono text-gray-500">{showTier0Sliders ? '▲' : '▼'}</span>
+                                    </button>
+                                    {showTier0Sliders && (
+                                        <div className="px-3 pb-3 pt-1 space-y-2 border-t border-white/5">
+                                            {([
+                                                ['smoothness', isZh ? '低频柔肤' : 'Smoothness', 0, 1],
+                                                ['blemish_removal', isZh ? '局部去瑕 (D&B)' : 'Blemish D&B', 0, 1],
+                                                ['texture_preserve', isZh ? '毛孔质感保留' : 'Pore Texture', 0.5, 1],
+                                                ['even_tone', isZh ? '匀肤色去红' : 'Even Tone', 0, 1],
+                                                ['eye_brighten', isZh ? '眼神微提亮' : 'Eye Clarity', 0, 1],
+                                            ] as [keyof Required<Tier0RetouchOptions>, string, number, number][]).map(([key, label, min, max]) => (
+                                                <div key={key} className="flex items-center gap-2 text-[11px]">
+                                                    <span className="w-24 text-gray-400 truncate">{label}</span>
+                                                    <input
+                                                        type="range"
+                                                        min={min}
+                                                        max={max}
+                                                        step={0.05}
+                                                        value={tier0Opts[key]}
+                                                        onChange={(e) => setTier0Opts(prev => ({ ...prev, [key]: Number(e.target.value) }))}
+                                                        className="flex-1 accent-emerald-500 h-1 bg-white/10 rounded cursor-pointer"
+                                                    />
+                                                    <span className="w-8 text-right font-mono text-gray-300">
+                                                        {Math.round(tier0Opts[key] * 100)}%
+                                                    </span>
+                                                </div>
+                                            ))}
                                         </div>
-                                    </div>
-                                ) : (
-                                    <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/5 border border-white/10 text-xs font-semibold text-gray-400 uppercase tracking-widest">
-                                        <Sparkles size={12} className="text-blue-400" /> {t('detail.aiScore')}
-                                    </div>
-                                )}
+                                    )}
+                                </div>
+                            )}
+
+                            <div className="flex gap-2">
+                                <button
+                                    onClick={() => startOptimization(photo, mode, {
+                                        instruction: instruction.trim() || undefined,
+                                        tier0Options: tier0Opts,
+                                    })}
+                                    disabled={isOptimizing}
+                                    className={cn(
+                                        "flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold transition-all",
+                                        isOptimizing
+                                            ? "bg-gray-800 text-gray-500 cursor-not-allowed"
+                                            : "bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/20 active:scale-[0.99]"
+                                    )}
+                                >
+                                    {isOptimizing ? (
+                                        <><Loader2 size={14} className="animate-spin" /> {t('detail.processing')}</>
+                                    ) : (
+                                        <><Sparkles size={14} /> {t('detail.enhance')}</>
+                                    )}
+                                </button>
+
+                                <button
+                                    onClick={() => startOptimization(photo, 'upscale-4k')}
+                                    disabled={isOptimizing}
+                                    title={isZh ? '使用 Nano Banana 3 保构图无损放大至 4K' : 'Composition-preserving 4K upscale via Nano Banana 3'}
+                                    className="px-3 py-2.5 rounded-xl text-xs font-bold bg-white/[0.06] hover:bg-white/12 text-gray-200 border border-white/10 flex items-center gap-1 transition-all active:scale-95 disabled:opacity-40 whitespace-nowrap"
+                                >
+                                    <Maximize2 size={13} className="text-purple-400" /> 4K
+                                </button>
                             </div>
                         </div>
 
+                        {/* Evaluation / Retouch Report */}
                         <div>
-                            <h3 className="text-sm font-bold text-gray-300 uppercase tracking-wider mb-4 flex items-center gap-2">
-                                <span className="w-1 h-4 bg-purple-500 rounded-full" />
+                            <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">
                                 {isMasterpiece ? t('detail.masterpieceAnalysis') : t('detail.aiEvaluation')}
                             </h3>
-                            <div className="bg-[#1A1A1A] rounded-xl p-5 border border-[#262626] text-sm leading-relaxed text-gray-300 shadow-sm">
+                            <div className="bg-[#161619] rounded-xl p-4 border border-white/[0.06] text-xs leading-relaxed text-gray-300">
                                 <p>{photo.reason || t('detail.analysisPending')}</p>
                             </div>
                         </div>
                     </div>
 
-                    <div className="p-4 border-t border-[#262626] bg-[#161616]">
-                        <div className="flex justify-between items-center text-[10px] text-gray-600 font-mono uppercase">
-                            <span>ID: {photo.id.slice(0, 8)}...</span>
-                            <span>{(photo.size / 1024 / 1024).toFixed(2)} MB</span>
-                        </div>
+                    <div className="px-4 py-3 border-t border-white/[0.06] bg-[#141417] flex justify-between items-center text-[10px] text-gray-500 font-mono">
+                        <span>ID: {photo.id.slice(0, 10)}</span>
+                        <span>{photo.size ? `${(photo.size / 1024 / 1024).toFixed(2)} MB` : 'RAW / Local'}</span>
                     </div>
                 </div>
+            </div>
+        </div>
+    );
+}
+
+function MetricPill({ label, value }: { label: string; value?: number }) {
+    return (
+        <div className="px-2 py-1.5 rounded-lg bg-black/40 border border-white/5 min-w-[46px]">
+            <div className="text-[10px] text-gray-500">{label}</div>
+            <div className="text-xs font-mono font-bold text-gray-200 mt-0.5">
+                {value !== undefined ? value.toFixed(0) : '—'}
             </div>
         </div>
     );

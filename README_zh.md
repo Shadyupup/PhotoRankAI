@@ -1,211 +1,112 @@
-# PhotoRank AI 📸
+# PhotoRank AI v2.0 📸
 
 [🌍 Read this in English](README.md)
 
-**由 AI 驱动的专业摄影选片与画质增强工具**
+**意图驱动的本地优先 AI 摄影选片、人景分修与交付工作台**
 
-PhotoRank AI 帮助摄影师自动化处理从数千张照片中挑选最佳镜头的繁琐过程。导入文件夹，让 AI 引擎为每张照片打分，然后对您最满意的照片进行画质增强——所有评分过程**均在你的本地设备上运行**。
+PhotoRank AI v2.0 将**隐私优先的本地视觉引擎**（SigLIP2 + MediaPipe 闭眼/眼部对焦检测 + Apple Vision 原生美学 + SQLite 向量库）与 **极简视觉画布 + 底部悬浮 Chat Harness** 融为一体，全面接入 **Google Gemini 4 Neon**、**Nano Banana 3** 及可选本地 **ComfyUI** 插件。
 
 ![screenshot](docs/landing.png)
 
 ---
 
-## ✨ 核心功能
+## ✨ v2.0 全新特性
 
-### 🎯 AI 自动选片打分
-- **本地 AI 评分** — NIMA 和 CLIP 模型直接在你的机器上运行（无需云端 API）
-- **多维度分析** — 综合分析构图、光照、技术质量与美学表现
-- **批量处理** — 借助 GPU 加速，几分钟内即可完成数百张照片的打分
-- **RRF 排序融合** — 结合 NIMA 和 CLIP 两种排名，提供绝对可靠的评分准则
+### 🎯 本地视觉选片引擎 v2（跨批可比 · 原生支持 RAW）
+- **原生 RAW 极速预览** — 通过 `rawpy` 优先提取内嵌 JPEG 预览（提速 10×+），原生支持 CR2 / CR3 / NEF / ARW / DNG / RAF / ORF / RW2。
+- **跨批可比全局评分** — 彻底取代 v1 的未训练 NIMA 与批内 RRF 失真，结合 **SigLIP2**（`google/siglip2-base-patch16-224`）、**macOS Apple Vision 原生美学分**（零体积自动识别截图/非摄影废图）与 **OpenCV** 技术质量评估。
+- **闭眼与眼部对焦检测** — **MediaPipe FaceLandmarker**（478 点人脸网格 + ARKit 表情系数）自动识别闭眼、微笑度、人脸框与眼区局部锐度。
+- **目标张数配额 + MMR 多样性选片** — 支持一句话“选出前 30% 去掉闭眼与重复连拍”，先出非破坏性预览方案，支持一键 `Cmd+Z` 原子撤销。
+- **本地个人审美偏好飞轮** — 基于你的 `P` 入选 / `X` 淘汰 / `1–5★` 历史，在 768 维 SigLIP2 嵌入上本地毫秒级训练正则化岭回归模型，越用越懂你的审美。
+- **标准 Adobe XMP 导出** — 非破坏性生成 `.xmp` 附属文件（星级、绿/红颜色标签、AI 评语），无缝衔接 **Lightroom Classic** 与 **Capture One**。
 
-### 🌍 多语言 UI & 灵活的 AI 服务商
-- **i18n 多语言** — 中文（简体）与英文界面无缝切换。
-- **多家头部 AI 模型** — 支持使用 **Google Gemini** 或 **阿里千问 (Qwen)** 进行照片画质增强。
-- **智能降级保护** — 主模型如果触及速率限制或服务器繁忙，会自动降级使用备用模型。
+### 💬 极简画布 + 底部悬浮 Chat Harness
+- **Chat-First，但绝不 Chat-Only** — 全屏照片网格是唯一状态主体，完整保留摄影师肌肉记忆快捷键（`P` 入选 · `X` 淘汰 · `1–5` 星标 · `Cmd+K` 唤起 AI · `Cmd+Z` 撤销）。
+- **零延迟本地直通 + Gemini 4 Neon 编排** — 常规选片/筛闭眼/磨皮/导出 XMP/多步组合指令零 Token 本地秒执行；复杂自然语言意图交由 **`gemini-4-neon`**（`@google/genai` 分级思考）规划。
+- **4 类结构化富交互卡片** — 选片计划与目标张数滑块卡 · 连拍人脸微表情并排对比卡 · 云端精修确认卡 · 一键撤销条。
+- **开放标准 MCP Server (`backend/mcp_server.py`)** — 可直接接入 Antigravity、Claude Code、Codex CLI、OpenCode、Goose，让任意外部 Agent 一句话驱动你的本地图库。
 
-### 🖼️ 支持的图片格式
-| 类型 | 格式 |
-|------|---------|
-| **标准格式** | JPG, JPEG, PNG, WEBP, AVIF, TIFF, BMP |
-| **RAW 格式** | CR2, CR3 (Canon), NEF (Nikon), ARW (Sony), DNG, RAF (Fuji), ORF (Olympus), RW2 (Panasonic) |
-
-### 🎨 两种画质增强模式
-| 模式 | 速度 | 工作原理 |
-|------|-------|--------------|
-| **极速 (Fast)** 🔵 | ~25秒 | AI 快速评估并直接生成增强版本（Gemini / 千问） |
-| **专业 (Pro)** 🟣 | ~2分钟 | AI 多轮迭代审查与画质深度精修 |
-
-<p align="center">
-  <img src="docs/before.png" width="45%" alt="增强前" />
-  <img src="docs/after.png" width="45%" alt="增强后" />
-</p>
-<p align="center"><em>Before → After: 一键 AI 增强演示</em></p>
-
-### 🔍 智能体验
-- **连拍检测 (Burst Detection)** — 利用 CLIP 向量自动将视觉相似的连拍照片分组折叠
-- **高清导出 (Batch Export)** — 导出所选照片，增强后的高清大图会直接保存到你的本地磁盘。
-
-### 🔒 隐私优先
-- 所有选片打分过程均在 **本地** 物理机运行
-- 评分时，你的照片数据绝不会离开你的电脑
-- 只有触发“画质增强”功能时，才会调用设定的 API (Gemini 或 DashScope)，并通过安全信道处理。
-
----
-
-## 💻 系统需求
-
-### 最低配置要求
-| 组件 | 需求 |
-|-----------|-------------|
-| **操作系统** | macOS 12+, Windows 10+, 或 Linux (Ubuntu 20.04+) |
-| **处理器 (CPU)** | 64 位处理器, 推荐 4 核心以上 |
-| **内存 (RAM)** | 最低 **8 GB** (推荐 16 GB) |
-| **硬盘空间** | ~3 GB (用于存放 AI 模型及依赖) |
-| **Node.js** | v18 或更高版本 |
-| **Python** | 3.9 – 3.12 |
-| **pip** | 建议使用最新版本 |
-
-### 🚀 GPU 加速 (强烈推荐)
-
-拥有 GPU 将大幅加快选片速度 — 比纯 CPU **快 5–10 倍**。
-
-| 平台 | 运行时后端 | 备注 |
-|----------|---------|-------|
-| **Apple Silicon** (M1/M2/M3/M4) | MPS (Metal) | ✅ 自动识别并开启，无需配置 |
-| **NVIDIA** (GTX 1060+) | CUDA 11.8+ | 需要安装 [支持 CUDA 的 PyTorch](https://pytorch.org/get-started/locally/) |
-| **纯 CPU** | — | 可以运行，但速度慢（约 5秒/张 vs GPU 的 0.5秒/张） |
-
-> [!TIP]
-> 首次运行时，后端会自动下载 CLIP ViT-L/14 模型（约 1.7 GB）。请确保网络连接稳定。
+### 🪄 人景分离三层一键美图（含 ComfyUI 可选插件）
+| 层级 | 执行引擎 | 擅长任务 | 核心保障 |
+|------|----------|----------|----------|
+| **Tier 0（默认）** | 本地 OpenCV + MediaPipe 人脸解析 | 高低频磨皮、局部去瑕（D&B）、匀肤色去红、眼神提亮（含可折叠微调滑块） | **本地免费 · 全分辨率（45MP 无损）· 100% 不改脸 · 保留真实毛孔质感** |
+| **Tier 1** | **Google Nano Banana 3** (`gemini-nano-banana-3`) / 千问 | 去路人、去杂物、背景清理、**保构图 4K 放大** | 经后端 **人脸像素锁定融合** 无损贴回全分辨率原图，五官零漂移 |
+| **人景分修组合** | Tier 0 + Tier 1 | 一键人物保毛孔精修 + 背景智能清理 | 先本地无损修人，再云端修景并锁脸融合 |
+| **Tier 2（可选）** | 本地 **ComfyUI** (`:8188`) | **IC-Light** 戏剧化日落/影棚重打光 | 纯可选插件，绝不打进安装包，设置中一键探测连接 |
 
 ---
 
 ## 🚀 快速开始
 
-### 1. 克隆与安装
-
+### 1. 克隆并安装前端依赖
 ```bash
 git clone https://github.com/Shadyupup/PhotoRankAI.git
 cd PhotoRankAI
 npm install
 ```
 
-### 2. 启动 Python 后端
-
+### 2. 配置 Python 3.12 虚拟环境
 ```bash
-cd backend
-
-# (推荐) 创建虚拟环境
-python -m venv venv
-source venv/bin/activate   # macOS / Linux
-# venv\Scripts\activate    # Windows
-
-pip install -r requirements.txt
-python server.py
+python3.12 -m venv backend/venv
+backend/venv/bin/pip install -r backend/requirements.txt
 ```
 
-后端服务将在 `http://localhost:8100` 启动。首次启动将自动下载 AI 模型。
-
-> [!NOTE]
-> NIMA 模型 (约 50 MB) 会瞬间下载完成。CLIP 模型 (约 1.7 GB) 首次加载时大概需要几分钟。
-
-### 3. (可选) 配置 API 密钥
-
-对于 **极速 (Fast)** 和 **专业 (Pro)** 增强模式，你需要提供一个 API 密钥 (Gemini 或 DashScope)。
-
-**方式 A — 界面配置 (推荐):**
-在应用的右上角点击 ⚙️ 设置图标，选择服务商，并粘贴密钥。
-
-**方式 B — 环境变量 (`.env`):**
+### 3. 一键启动前后端
 ```bash
-cp .env.example .env
-# 编辑 .env 添加你的密钥:
-# VITE_GEMINI_API_KEY=your_key_here
-# VITE_DASHSCOPE_API_KEY=your_dashscope_key_here
+# 网页开发模式（前端 http://localhost:5173 + 后端 http://127.0.0.1:8100）
+npm run dev:all
+
+# Electron 桌面客户端
+npm run backend:dev   # 终端 1
+npm run electron:dev  # 终端 2
 ```
 
-获取免费 API Key：[aistudio.google.com/apikey (Gemini)](https://aistudio.google.com/apikey) 或 [阿里云百炼控制台 (千问)](https://dashscope.console.aliyun.com/)。
+### 4. （可选）配置 API Key 与本地 ComfyUI
+- **本地选片、语义搜索、Tier 0 保毛孔人像精修、个人审美训练、导出 XMP 均无需任何 API Key。**
+- 点击右上角 ⚙️ **设置** 可按需配置：
+  - **Gemini API Key**（解锁 `gemini-4-neon` 复杂编排与 `gemini-nano-banana-3` 背景清理 / 4K 放大）
+  - **DashScope API Key**（可选切换阿里千问图像编辑）
+  - **本地 ComfyUI 地址**（默认 `http://127.0.0.1:8188`，内置 `IC-Light` 节点连通检测）
 
-> [!NOTE]
-> 核心选片打分功能 **完全不需要** 任何 API 密钥。只有画质增强功能需要。
+---
 
-### 4. 运行前端应用
+## 🔌 通过 MCP 接入外部 Agent
 
-```bash
-# 网页版 (Web 开发模式)
-npm run dev
+在 Antigravity、Claude Code、Codex CLI、OpenCode 或 Goose 中配置：
 
-# 桌面版客户端 (Electron)
-npm run electron:dev
+```json
+{
+  "mcpServers": {
+    "photorank-ai": {
+      "command": "/你的路径/PhotoRankAI/backend/venv/bin/python",
+      "args": ["/你的路径/PhotoRankAI/backend/mcp_server.py"]
+    }
+  }
+}
 ```
 
-在浏览器中打开 [http://localhost:5173](http://localhost:5173)。
+暴露的 10 个意图级工具：`photorank_status`, `photorank_import_and_score`, `photorank_search`, `photorank_cull_plan`, `photorank_cull_apply`, `photorank_undo`, `photorank_train_preferences`, `photorank_retouch_tier0`, `photorank_comfyui_relight`, `photorank_export_xmp`。
 
 ---
 
-## 📖 使用指南
+## 📦 打包商业化开箱即用 Mac 安装包（`.app` / `.dmg`）
 
-### 步骤 1 — 导入照片
-1. 点击 **"Import Folder"** 或直接将文件夹拖拽至应用窗口。
-2. 软件会自动加载并解析所有受支持图片的缩略图 (包括各大厂商的 RAW 格式)。
-
-### 步骤 2 — AI 选片打分
-1. 点击 **"Score All"** 批量处理所有导入的照片。
-2. 后端模型将使用 NIMA (评估技术质量) 和 CLIP (评估美学质量) 对照片进行交叉排序验证。
-3. 每一张照片都会获得一个 **0–100** 的得分与对应的分析短评。
-4. 照片将自动根据分数重新排列，最具震撼力的绝佳镜头将浮现在最前面。
-
-### 步骤 3 — 筛选与复查
-- 拖动 **分数滑块 (Score Slider)** 来快速截断过滤 (例如: 仅显示 70 分以上的照片)。
-- 开启 **连拍折叠 (Group Similar)** 以聚类视觉相同的高速连拍废片。
-- 点击任意照片即可查看大图与详细的分数分解图表 (NIMA vs. CLIP)。
-
-### 步骤 4 — AI 强化 (可选)
-- 选中您最满意的照片，点击增强：
-  - **Fast Mode (极速模式)** — 通过 Gemini/千问 一步生成 HDR 级的高端大片。
-  - **Pro Mode (专业模式)** — AI 自审查与抗性迭代生成。
-
-### 步骤 5 — 导出
-- 将您打算保留的高分/星标照片选中。
-- 点击 **"Export"**，系统会将原始/增强的高清原图无损转存到您指定的盘符路径。
+```bash
+npm run package:mac
+```
+脚本会自动使用 `PyInstaller --onedir` 编译 Python 后端并由 `electron-builder` 打包为 Apple Silicon 独立 `.dmg`（输出至 `release/`；轻量视觉模型在用户首次启动时自动按需懒下载至 `~/.cache`，保持安装包精简）。
 
 ---
 
-## 🏗️ 技术栈
+## 🧪 运行测试
 
-| 架构层 | 技术方案 |
-|-------|-----------|
-| **前端 UI** | React 19 + TypeScript + Vite |
-| **设计语言** | Tailwind CSS + Framer Motion 动效 |
-| **本地存储** | Dexie.js (IndexedDB 数据库) |
-| **AI 评分端** | NIMA (MobileNetV2) + CLIP (ViT-L/14) 结合 FastAPI |
-| **AI 增强端** | Google Gemini API / 阿里 DashScope (千问) API |
-| **桌面运行时** | Electron 跨平台容器 |
+```bash
+# 前端（TypeScript 编译 + Vite 构建 + Vitest 单元测试）
+npm run build && npx vitest run
 
----
-
-## ❓ 常见问题 & 故障排除
-
-| 报错 / 问题 | 解决方案 |
-|---------|----------|
-| `ModuleNotFoundError: No module named 'torch'` | 请确保已处于你的 Python 虚拟环境中，并运行 `pip install -r backend/requirements.txt` |
-| 跑起来了但是打分很慢 | 检测 GPU：Mac 可执行 `python -c "import torch; print(torch.backends.mps.is_available())"`。N卡用户建议安装带 CUDA 的 PyTorch |
-| CLIP 模型无法下载 | 请确保全程网络通畅；模型一般缓存于 `~/.cache/huggingface/` 目录下 |
-| 端口 8100 提示占用 | 杀掉对应的幽灵进程：`lsof -ti:8100 \| xargs kill -9` |
-| 读取不到 RAW 原始格式 | 确保成功安装了底层 C++ 绑定库 `rawpy`: `pip install rawpy` |
-| `npm run dev` 报错抛出异常 | 照片墙和 Electron 需要使用最低支持 Node.js 18+ 的运行环境。 |
-
----
-
-## 🤝 参与贡献
-
-欢迎大家提交 PR！
-
-1. Fork 本仓库
-2. 创建您的 Feature 分支 (`git checkout -b feature/amazing-feature`)
-3. 提交您的修改 (`git commit -m 'Add amazing feature'`)
-4. 推送分支 (`git push origin feature/amazing-feature`)
-5. 新建 Pull Request 申请合并
+# 后端（SigLIP2 + MediaPipe + Tier 0 + SQLite + 偏好学习 + MCP + XMP）
+cd backend && ./venv/bin/pytest test_scorer.py -v
+```
 
 ---
 

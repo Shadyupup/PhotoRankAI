@@ -1,4 +1,4 @@
-import { FolderOpen, Settings, ImagePlus, Pause, Play, RefreshCw, Download } from 'lucide-react';
+import { FolderOpen, Settings, ImagePlus, Pause, Play, RefreshCw, Download, FileCode2, RotateCcw } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { useTranslation } from '@/i18n';
 
@@ -12,6 +12,8 @@ interface HeaderProps {
     total: number;
     processed: number;
     analyzed: number;
+    pickedCount?: number;
+    eyesClosedCount?: number;
     queueLength: number;
     analyzingCount: number;
     errorCount: number;
@@ -21,40 +23,84 @@ interface HeaderProps {
     pauseAnalysis: boolean;
     onTogglePauseAnalysis: () => void;
     onExport?: () => void;
+    onExportXmp?: () => void;
+    onUndo?: () => void;
+    canUndo?: boolean;
     isExporting?: boolean;
 }
 
-
-export function Header({ onOpenFolder, onOpenFiles, onOpenSettings, onRetry, onRescoreAll, total, processed, analyzed, queueLength, analyzingCount, errorCount, supportsFileSystemAccess = true, pausePreprocessing, onTogglePausePreprocessing, pauseAnalysis, onTogglePauseAnalysis, onExport, isExporting }: HeaderProps) {
+export function Header({
+    onOpenFolder,
+    onOpenFiles,
+    onOpenSettings,
+    onRetry,
+    onRescoreAll,
+    total,
+    processed,
+    analyzed,
+    pickedCount = 0,
+    eyesClosedCount = 0,
+    queueLength,
+    analyzingCount,
+    errorCount,
+    supportsFileSystemAccess = true,
+    pauseAnalysis,
+    onTogglePauseAnalysis,
+    onExport,
+    onExportXmp,
+    onUndo,
+    canUndo = false,
+    isExporting,
+}: HeaderProps) {
     const processingProgress = total > 0 ? (processed / total) * 100 : 0;
     const analysisProgress = total > 0 ? (analyzed / total) * 100 : 0;
-    const { t } = useTranslation();
+    const isAllComplete = total > 0 && processingProgress >= 100 && analysisProgress >= 100;
+    const { t, locale } = useTranslation();
+    const isZh = locale === 'zh';
+
+    const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI?.isElectron);
 
     return (
-        <header className="h-16 pl-20 pr-6 border-b border-[#262626] bg-[#0F0F0F] flex items-center justify-between z-30 relative shadow-sm" style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}>
-            {/* Left: Logo */}
-            <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center font-bold text-white shadow-lg shadow-blue-500/20">
+        <header
+            className={`h-14 ${isElectron ? 'pl-20' : 'pl-5'} pr-5 border-b border-white/[0.06] bg-[#0B0B0D] flex items-center justify-between gap-3 z-30 relative overflow-x-auto`}
+            style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
+        >
+            {/* Left: Minimal Brand */}
+            <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+                <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-xs font-black text-white shadow-lg shadow-blue-500/20">
                     PR
                 </div>
-                <h1 className="text-lg font-bold text-white tracking-tight leading-none">
-                    PhotoRank <span className="text-blue-500">AI</span>
-                </h1>
+                <div className="flex items-baseline gap-1.5">
+                    <h1 className="text-sm font-bold text-white tracking-tight">
+                        PhotoRank <span className="text-blue-400">AI</span>
+                    </h1>
+                    <span className="text-[10px] font-mono text-gray-500 px-1.5 py-0.5 rounded bg-white/5">v2</span>
+                </div>
             </div>
 
-            {/* Middle: Progress / Completion */}
-            {total > 0 && (() => {
-                const isAllComplete = processingProgress >= 100 && analysisProgress >= 100;
-
-                if (isAllComplete) {
-                    return (
-                        <div className="flex-1 max-w-xl mx-8 flex items-center justify-center gap-3 text-sm" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
-                            <span className="text-green-400 font-medium">✅ {t('header.allScored').replace('{count}', String(total))}</span>
+            {/* Center: Single-Line Minimal Status Pill */}
+            {total > 0 && (
+                <div
+                    className="flex items-center gap-3 px-3.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.07] text-xs whitespace-nowrap shrink-0"
+                    style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+                >
+                    {isAllComplete ? (
+                        <>
+                            <span className="text-emerald-400 font-semibold">
+                                ● {t('header.allScored').replace('{count}', String(total))}
+                            </span>
+                            {pickedCount > 0 && (
+                                <span className="text-blue-300 font-medium">
+                                    · {isZh ? `已选 ${pickedCount}` : `${pickedCount} picked`}
+                                </span>
+                            )}
+                            {eyesClosedCount > 0 && (
+                                <span className="text-amber-400/90 font-medium">
+                                    · {isZh ? `闭眼 ${eyesClosedCount}` : `${eyesClosedCount} blinks`}
+                                </span>
+                            )}
                             {errorCount > 0 && onRetry && (
-                                <button
-                                    onClick={onRetry}
-                                    className="text-red-400 hover:text-red-300 text-xs underline underline-offset-2"
-                                >
+                                <button onClick={onRetry} className="text-red-400 hover:text-red-300 underline">
                                     {t('header.retryErrors').replace('{count}', String(errorCount))}
                                 </button>
                             )}
@@ -62,141 +108,111 @@ export function Header({ onOpenFolder, onOpenFiles, onOpenSettings, onRetry, onR
                                 <button
                                     onClick={onRescoreAll}
                                     title={t('header.rescore')}
-                                    className="p-1.5 rounded-md text-gray-500 hover:text-white hover:bg-white/10 transition-colors"
+                                    className="p-1 rounded-md text-gray-500 hover:text-white hover:bg-white/10 transition-colors"
                                 >
-                                    <RefreshCw size={14} />
+                                    <RefreshCw size={12} />
                                 </button>
                             )}
-                        </div>
-                    );
-                }
-
-                return (
-                    <div className="flex-1 max-w-xl mx-8 flex flex-col gap-2" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
-                        {/* Bar 1: Local Processing */}
-                        <div className="flex items-center gap-3 text-xs">
-                            <span className={`w-20 text-right ${pausePreprocessing ? 'text-amber-400' : 'text-gray-400'}`}>
-                                {pausePreprocessing ? t('header.pause') : t('header.preprocessing')}
+                        </>
+                    ) : (
+                        <>
+                            <span className="text-gray-300 font-medium">
+                                {pauseAnalysis ? t('header.paused') : t('header.aiAnalysis')}
                             </span>
-                            <div className="flex-1 h-1.5 bg-[#1A1A1A] rounded-full overflow-hidden border border-[#262626]">
+                            <div className="w-36 h-1.5 bg-white/10 rounded-full overflow-hidden">
                                 <motion.div
-                                    className={`h-full ${pausePreprocessing ? 'bg-amber-500' : 'bg-blue-500'}`}
+                                    className={`h-full ${pauseAnalysis ? 'bg-amber-500' : 'bg-gradient-to-r from-blue-500 to-purple-500'}`}
                                     initial={{ width: 0 }}
-                                    animate={{ width: `${processingProgress}% ` }}
-                                    transition={{ ease: "easeInOut" }}
+                                    animate={{ width: `${analysisProgress}%` }}
+                                    transition={{ ease: 'easeInOut' }}
                                 />
                             </div>
-                            <span className="w-8 text-gray-500 font-mono text-right">{Math.round(processingProgress)}%</span>
-                            <button
-                                onClick={onTogglePausePreprocessing}
-                                title={pausePreprocessing ? t('header.resume') : t('header.pause')}
-                                className={`p-1 rounded-md transition-colors ${pausePreprocessing ? 'text-amber-400 bg-amber-500/10 hover:bg-amber-500/20' : 'text-gray-500 hover:text-white hover:bg-white/10'}`}
-                            >
-                                {pausePreprocessing ? <Play size={12} /> : <Pause size={12} />}
-                            </button>
-                        </div>
-
-                        {/* Bar 2: AI Analysis */}
-                        <div className="flex items-center gap-3 text-xs">
-                            <div className="w-20 flex justify-end">
-                                <span className={pauseAnalysis ? 'text-amber-400' : 'text-gray-400'}>
-                                    {pauseAnalysis ? t('header.pause') : t('header.aiAnalysis')}
-                                </span>
-                            </div>
-                            <div className="flex-1 h-1.5 bg-[#1A1A1A] rounded-full overflow-hidden border border-[#262626]">
-                                <motion.div
-                                    className={`h-full ${pauseAnalysis ? 'bg-amber-500' : 'bg-purple-500'}`}
-                                    initial={{ width: 0 }}
-                                    animate={{ width: `${analysisProgress}% ` }}
-                                    transition={{ ease: "easeInOut" }}
-                                />
-                            </div>
-                            <span className="w-8 text-gray-500 font-mono text-right">{Math.round(analysisProgress)}%</span>
-                            <button
-                                onClick={onTogglePauseAnalysis}
-                                title={pauseAnalysis ? t('header.resume') : t('header.pause')}
-                                className={`p-1 rounded-md transition-colors ${pauseAnalysis ? 'text-amber-400 bg-amber-500/10 hover:bg-amber-500/20' : 'text-gray-500 hover:text-white hover:bg-white/10'}`}
-                            >
-                                {pauseAnalysis ? <Play size={12} /> : <Pause size={12} />}
-                            </button>
-                            <button
-                                onClick={onRescoreAll}
-                                title={t('header.rescore')}
-                                className="p-1 rounded-md transition-colors text-gray-500 hover:text-white hover:bg-white/10"
-                            >
-                                <RefreshCw size={12} />
-                            </button>
-                        </div>
-                    </div>
-                );
-            })()}
-
-            {/* Pipeline Stats — only show during active processing */}
-            {total > 0 && (processingProgress < 100 || analysisProgress < 100) && (
-                <div className="mr-6 flex items-center gap-4 text-xs font-mono text-gray-500 border-r border-[#262626] pr-6" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
-                    <div className="flex flex-col items-end">
-                        <span className={queueLength > 0 ? "text-yellow-500" : "text-gray-600"}>{t('header.queue')}: {queueLength}</span>
-                        <span className={analyzingCount > 0 ? "text-purple-400 animate-pulse" : "text-gray-600"}>{t('header.analyzing')}: {analyzingCount}</span>
-                        {errorCount > 0 && (
-                            <button
-                                onClick={onRetry}
-                                className="text-red-400 hover:text-red-300 underline decoration-red-500/30 underline-offset-2 transition-colors mt-0.5"
-                            >
-                                {t('header.errors')}: {errorCount} ({t('header.retry')})
-                            </button>
-                        )}
-                    </div>
+                            <span className="font-mono text-gray-400">{analyzed}/{total}</span>
+                            {(queueLength > 0 || analyzingCount > 0) && (
+                                <button
+                                    onClick={onTogglePauseAnalysis}
+                                    title={pauseAnalysis ? t('header.resume') : t('header.pause')}
+                                    className="p-1 rounded-md text-gray-400 hover:text-white hover:bg-white/10"
+                                >
+                                    {pauseAnalysis ? <Play size={11} /> : <Pause size={11} />}
+                                </button>
+                            )}
+                            {errorCount > 0 && onRetry && (
+                                <button onClick={onRetry} className="text-red-400 hover:text-red-300 underline">
+                                    {errorCount} {t('header.retry')}
+                                </button>
+                            )}
+                        </>
+                    )}
                 </div>
             )}
 
+            {/* Right: Minimal Action Cluster */}
+            <div className="flex items-center gap-2 shrink-0" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+                {canUndo && onUndo && (
+                    <button
+                        onClick={onUndo}
+                        title={t('chat.undo')}
+                        className="flex items-center gap-1 px-2.5 py-1.5 bg-white/[0.05] text-gray-300 hover:text-white border border-white/10 rounded-lg text-xs font-medium hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
+                    >
+                        <RotateCcw size={13} />
+                        <span className="hidden md:inline">{t('chat.undo')}</span>
+                    </button>
+                )}
 
-            {/* Right: Actions */}
-            <div className="flex items-center gap-3" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
-                <button
-                    onClick={onOpenSettings}
-                    title={t('header.settings')}
-                    className="p-2.5 bg-[#1A1A1A] text-gray-400 border border-[#262626] rounded-xl hover:text-white hover:bg-[#262626] transition-all active:scale-95"
-                >
-                    <Settings size={18} />
-                </button>
-
-                {/* Split into two distinct buttons */}
                 {total > 0 && (
                     <>
                         <button
                             onClick={onOpenFiles}
                             title={t('header.selectPhotos')}
-                            className="flex items-center gap-2 px-4 py-2 bg-[#1A1A1A] text-white border border-[#262626] rounded-lg text-sm font-semibold hover:bg-[#262626] transition-colors active:scale-95 duration-100"
+                            className="p-2 bg-white/[0.05] text-gray-300 hover:text-white border border-white/10 rounded-lg hover:bg-white/10 transition-colors shrink-0"
                         >
-                            <ImagePlus size={16} className="text-blue-500" />
-                            {t('header.addPhotos')}
+                            <ImagePlus size={15} className="text-blue-400" />
                         </button>
 
-                        {supportsFileSystemAccess ? (
+                        {supportsFileSystemAccess && (
                             <button
                                 onClick={onOpenFolder}
                                 title={t('header.importFolder')}
-                                className="flex items-center gap-2 px-4 py-2 bg-white text-black rounded-lg text-sm font-semibold hover:bg-gray-200 transition-colors shadow-lg shadow-white/5 active:scale-95 duration-100"
+                                className="flex items-center gap-1.5 px-3 py-1.5 bg-white text-black rounded-lg text-xs font-semibold hover:bg-gray-200 transition-colors active:scale-95 whitespace-nowrap shrink-0"
                             >
-                                <FolderOpen size={16} />
-                                {t('header.importFolder')}
+                                <FolderOpen size={14} />
+                                <span className="hidden sm:inline">{t('header.importFolder')}</span>
                             </button>
-                        ) : null}
+                        )}
 
-                        {/* Export Button — only show when analysis is complete */}
-                        {processingProgress >= 100 && analysisProgress >= 100 && onExport && (
+                        {isAllComplete && onExportXmp && (
+                            <button
+                                onClick={onExportXmp}
+                                title={t('header.exportXmpTip')}
+                                className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 rounded-lg text-xs font-semibold hover:bg-indigo-600/30 transition-colors active:scale-95 whitespace-nowrap shrink-0"
+                            >
+                                <FileCode2 size={14} />
+                                <span className="hidden md:inline">{t('header.exportXmp')}</span>
+                            </button>
+                        )}
+
+                        {isAllComplete && onExport && (
                             <button
                                 onClick={onExport}
                                 disabled={isExporting}
                                 title={t('header.exportPhotos')}
-                                className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg text-sm font-semibold hover:bg-green-500 transition-colors shadow-lg shadow-green-500/20 active:scale-95 duration-100 disabled:opacity-50 disabled:cursor-not-allowed"
+                                className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold hover:bg-emerald-500 transition-colors active:scale-95 disabled:opacity-50 whitespace-nowrap shrink-0"
                             >
-                                <Download size={16} />
+                                <Download size={14} />
                                 {isExporting ? t('header.exporting') : t('header.export')}
                             </button>
                         )}
                     </>
                 )}
+
+                <button
+                    onClick={onOpenSettings}
+                    title={t('header.settings')}
+                    className="p-2 bg-white/[0.05] text-gray-400 border border-white/10 rounded-lg hover:text-white hover:bg-white/10 transition-all active:scale-95"
+                >
+                    <Settings size={15} />
+                </button>
             </div>
         </header>
     );

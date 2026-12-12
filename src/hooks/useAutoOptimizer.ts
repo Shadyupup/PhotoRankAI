@@ -1,32 +1,46 @@
 import { useState } from 'react';
-import { db, PhotoMetadata } from '@/lib/db';
+import { db, type PhotoMetadata, type RetouchTier } from '@/lib/db';
 import { getProvider, getProviderType } from '@/lib/ai-provider';
 import { runPortraitWorkflow } from '@/lib/portrait-workflow';
 import { runLandscapeWorkflow } from '@/lib/landscape-workflow';
 import { runPortraitWorkflow as runPortraitWorkflowQwen } from '@/lib/portrait-workflow-qwen';
 import { runLandscapeWorkflow as runLandscapeWorkflowQwen } from '@/lib/landscape-workflow-qwen';
+import { runTieredRetouch } from '@/lib/retouch-router';
 import { logger } from '@/lib/logger';
 import { toast } from 'sonner';
-import { LOCAL_SCORER_URL } from '@/lib/local-scorer';
+import { analyzePhotosBatch, LOCAL_SCORER_URL, type Tier0RetouchOptions } from '@/lib/local-scorer';
+
+export interface OptimizationOptions {
+    instruction?: string;
+    tier0Options?: Tier0RetouchOptions;
+    protectFaces?: boolean;
+}
 
 export function useAutoOptimizer() {
     const [isOptimizing, setIsOptimizing] = useState(false);
 
-    // Accept mode parameter (instant | iterative)
-    const startOptimization = async (photo: PhotoMetadata, mode: 'instant' | 'iterative' = 'instant') => {
+    const startOptimization = async (
+        photo: PhotoMetadata,
+        mode: RetouchTier = 'tier0',
+        options: OptimizationOptions = {}
+    ) => {
         if (isOptimizing) return;
         setIsOptimizing(true);
-        const modeLabels = { instant: "AI quick enhance...", iterative: "Starting iterative refinement..." };
+
+        const modeLabels: Record<RetouchTier, string> = {
+            tier0: "Tier 0: 本地全分辨率人像磨皮保毛孔...",
+            tier1: "Tier 1: Nano Banana 3 背景与杂物精修...",
+            'tier1-combo': "人景分修: 本地精修人物 + Nano Banana 3 精修背景...",
+            tier2: "Tier 2: 本地 ComfyUI IC-Light 重打光...",
+            'upscale-4k': "Nano Banana 3: 保构图 4K 高清放大中...",
+            instant: "AI 快速增强中...",
+            iterative: "启动专业多轮精修...",
+        };
         const toastId = toast.loading(modeLabels[mode]);
 
         try {
-            // ============================================================
-            // 1. Prepare dual-track data: separate analysis image from generation image
-            // ============================================================
-
-            // A. Get high-res original - used for final generation
+            // 1. Load full-resolution original
             let highResBlob: Blob | undefined;
-            // DB stores ArrayBuffer; convert to Blob for API usage
             if (photo.handle) {
                 try {
                     highResBlob = await photo.handle.getFile();
@@ -35,26 +49,20 @@ export function useAutoOptimizer() {
                 }
             }
 
-            // Electron: read file directly from disk via IPC (bypasses CORS)
             if (!highResBlob && photo.filePath) {
                 if (window.electronAPI) {
                     try {
-                        console.log(`[AutoOptimizer] Reading high-res via Electron IPC: ${photo.filePath}`);
                         const result = await window.electronAPI.readFile(photo.filePath);
                         if (result.success) {
                             highResBlob = new Blob([new Uint8Array(result.data).buffer], { type: 'image/jpeg' });
-                            console.log(`[AutoOptimizer] Got high-res blob via IPC: ${highResBlob.size} bytes`);
                         }
                     } catch (e) {
                         console.warn("[AutoOptimizer] IPC readFile failed", e);
                     }
                 } else {
-                    // Browser fallback: use backend preview API
                     try {
                         const response = await fetch(`${LOCAL_SCORER_URL}/api/preview?path=${encodeURIComponent(photo.filePath)}`);
-                        if (response.ok) {
-                            highResBlob = await response.blob();
-                        }
+                        if (response.ok) highResBlob = await response.blob();
                     } catch (e) {
                         console.warn("[AutoOptimizer] Backend preview fetch failed", e);
                     }
@@ -65,60 +73,71 @@ export function useAutoOptimizer() {
                 highResBlob = new Blob([photo.originalBlob], { type: 'image/jpeg' });
             }
 
-            // If no high-res image found, throw error - never use thumbnails
-            if (!highResBlob) {
-                throw new Error("Cannot access the original high-res image. Please ensure the source file is accessible.");
+            if (!highResBlob && (photo.analysisBlob || photo.previewBlob)) {
+                highResBlob = new Blob([(photo.analysisBlob || photo.previewBlob)!], { type: 'image/jpeg' });
             }
 
-            // Backup original (convert Blob to ArrayBuffer for DB)
+            if (!highResBlob) {
+                throw new Error("Cannot access the original image. Please ensure the source file is accessible.");
+            }
+
+            // Backup absolute original before first edit
             if (!photo.originalBlob) {
                 const origBuf = await highResBlob.arrayBuffer();
                 await db.photos.update(photo.id, { originalBlob: origBuf });
             }
 
-            // B. Get low-res analysis image - used only for analysis, improves speed
-            let lowResBlob: Blob;
-            if (photo.analysisBlob) {
-                lowResBlob = new Blob([photo.analysisBlob], { type: 'image/jpeg' });
-            } else {
-                lowResBlob = highResBlob;
-            }
-
-            // ============================================================
+            const lowResBlob = photo.analysisBlob
+                ? new Blob([photo.analysisBlob], { type: 'image/jpeg' })
+                : highResBlob;
 
             let finalResultBlob = highResBlob;
             let currentReason = "Optimization complete";
-            let currentScore = 0;
+            let currentScore = photo.score ?? 0;
 
-            const isQwen = getProviderType() === 'qwen';
-
-            if (mode === 'instant') {
-                // FAST MODE: Skip analysis, go directly to evaluate + enhance
-                // Only 2 Gemini calls: evaluate → generate (instead of 4)
-                toast.loading("Fast: Evaluating & enhancing...", { id: toastId });
-                const runner = isQwen ? runLandscapeWorkflowQwen : runLandscapeWorkflow;
-                const res = await runner(lowResBlob, highResBlob, mode, toastId);
+            if (mode === 'tier0' || mode === 'tier1' || mode === 'tier1-combo' || mode === 'tier2' || mode === 'upscale-4k') {
+                const res = await runTieredRetouch({
+                    tier: mode,
+                    filePath: photo.filePath,
+                    highResBlob,
+                    instruction: options.instruction,
+                    tier0Options: options.tier0Options,
+                    protectFaces: options.protectFaces ?? true,
+                    onStatus: (msg) => toast.loading(msg, { id: toastId }),
+                });
                 finalResultBlob = res.blob;
-                currentScore = res.score;
-                currentReason = res.reason;
+                currentReason = res.summary;
+
+                // Re-score enhanced image cleanly via v2 local engine
+                try {
+                    const scored = await analyzePhotosBatch([{ id: photo.id, name: photo.name, blob: finalResultBlob }], 'local-fast');
+                    if (scored?.[0]?.score) currentScore = scored[0].score;
+                } catch {
+                    // Keep original score if re-score fails
+                }
             } else {
-                // PRO MODE: Full pipeline with content detection for portrait vs landscape
-                toast.loading("Step 0: Analyzing lighting...", { id: toastId });
-                const provider = getProvider();
-                const lightingInfo = await provider.analyzeLightingCondition(lowResBlob);
-                logger.info(`Lighting analysis: ${lightingInfo}`);
-
-                toast.loading("Step 1: Analyzing content...", { id: toastId });
-                const contentInfo = await provider.detectImageContent(lowResBlob);
-
-                if (contentInfo.hasLivingBeings && contentInfo.subjectType === 'person') {
-                    const runner = isQwen ? runPortraitWorkflowQwen : runPortraitWorkflow;
+                // Legacy Fast / Pro flows (now upgraded internally to Gemini 4 Neon + Nano Banana 3)
+                const isQwen = getProviderType() === 'qwen';
+                if (mode === 'instant') {
+                    toast.loading("Fast: Evaluating & enhancing...", { id: toastId });
+                    const runner = isQwen ? runLandscapeWorkflowQwen : runLandscapeWorkflow;
                     const res = await runner(lowResBlob, highResBlob, mode, toastId);
                     finalResultBlob = res.blob;
                     currentScore = res.score;
                     currentReason = res.reason;
                 } else {
-                    const runner = isQwen ? runLandscapeWorkflowQwen : runLandscapeWorkflow;
+                    toast.loading("Step 0: Analyzing lighting...", { id: toastId });
+                    const provider = getProvider();
+                    const lightingInfo = await provider.analyzeLightingCondition(lowResBlob);
+                    logger.info(`Lighting analysis: ${lightingInfo}`);
+
+                    toast.loading("Step 1: Analyzing content...", { id: toastId });
+                    const contentInfo = await provider.detectImageContent(lowResBlob);
+
+                    const runner =
+                        contentInfo.hasLivingBeings && contentInfo.subjectType === 'person'
+                            ? isQwen ? runPortraitWorkflowQwen : runPortraitWorkflow
+                            : isQwen ? runLandscapeWorkflowQwen : runLandscapeWorkflow;
                     const res = await runner(lowResBlob, highResBlob, mode, toastId);
                     finalResultBlob = res.blob;
                     currentScore = res.score;
@@ -126,16 +145,11 @@ export function useAutoOptimizer() {
                 }
             }
 
-            // Save result (convert Blob to ArrayBuffer for DB)
             const resultBuf = await finalResultBlob.arrayBuffer();
-
-            // Score floor: Enhancement should NEVER lower the score.
-            // The workflow's NIMA score is unreliable because it scores a low-res blob.
-            // Use the higher of: workflow score, or original score.
             const originalScore = photo.originalScore ?? photo.score ?? 0;
             const floorScore = Math.max(currentScore, originalScore);
 
-            // Save enhanced image to disk for reliable export
+            // Save enhanced image to disk for reliable export (Electron)
             let enhancedFilePath: string | undefined;
             if (window.electronAPI && photo.filePath) {
                 try {
@@ -143,7 +157,6 @@ export function useAutoOptimizer() {
                     const saveResult = await window.electronAPI.saveEnhancedFile(photo.filePath, data);
                     if (saveResult.success && saveResult.path) {
                         enhancedFilePath = saveResult.path;
-                        console.log(`[AutoOptimizer] Saved enhanced file: ${enhancedFilePath}`);
                     }
                 } catch (e) {
                     console.warn('[AutoOptimizer] Failed to save enhanced file to disk', e);
@@ -152,26 +165,29 @@ export function useAutoOptimizer() {
 
             await db.photos.update(photo.id, {
                 analysisBlob: resultBuf,
-                previewBlob: resultBuf, // Update preview
+                previewBlob: resultBuf,
                 score: floorScore,
                 originalScore: photo.originalScore ?? photo.score,
                 reason: currentReason,
+                retouchTier: mode,
                 status: 'scored',
                 enhancedFilePath,
                 updatedAt: Date.now()
             });
 
-            toast.success(`Done: ${floorScore.toFixed(1)}`, { id: toastId });
+            toast.success(`精修完成 (${floorScore.toFixed(1)})`, { id: toastId, description: currentReason });
             window.dispatchEvent(new CustomEvent('pipeline-wakeup'));
-
+            return { success: true, score: floorScore, reason: currentReason };
         } catch (error) {
             console.error(error);
-            toast.error("Enhancement failed: " + (error instanceof Error ? error.message : "Unknown error"), { id: toastId });
-            // Clean up: remove originalBlob backup if enhancement failed
-            // Otherwise export will mistake this photo as "enhanced"
-            try {
-                await db.photos.update(photo.id, { originalBlob: undefined } as any);
-            } catch { /* ignore cleanup errors */ }
+            const msg = error instanceof Error ? error.message : "Unknown error";
+            toast.error("精修失败: " + msg, { id: toastId });
+            if (!photo.enhancedFilePath) {
+                try {
+                    await db.photos.update(photo.id, { originalBlob: undefined } as Partial<PhotoMetadata>);
+                } catch { /* ignore cleanup errors */ }
+            }
+            return { success: false, error: msg };
         } finally {
             setIsOptimizing(false);
         }

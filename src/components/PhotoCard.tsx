@@ -1,7 +1,7 @@
 import { useEffect, useState, memo } from 'react';
 import { PhotoMetadata, db } from '@/lib/db';
 import { cn } from '@/lib/utils';
-import { Check, X } from 'lucide-react';
+import { Check, X, EyeOff, AlertTriangle, Sparkles, Star, Flag } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { ScoreBadge } from './ScoreBadge';
 import { LOCAL_SCORER_URL } from '@/lib/local-scorer';
@@ -20,9 +20,9 @@ interface PhotoCardProps {
 export const PhotoCard = memo(({ photo, style, className, selected, onToggleSelect, onView, onReject }: PhotoCardProps) => {
     const [src, setSrc] = useState<string | null>(null);
     const [loadFailed, setLoadFailed] = useState<boolean>(false);
-    const { t } = useTranslation();
+    const { t, locale } = useTranslation();
+    const isZh = locale === 'zh';
 
-    // Lazy-load preview: try previewBlob → analysisBlob → original file handle
     useEffect(() => {
         let revoke: string | null = null;
         let cancelled = false;
@@ -31,17 +31,15 @@ export const PhotoCard = memo(({ photo, style, className, selected, onToggleSele
             const record = await db.photos.get(photo.id);
             if (cancelled || !record) return;
 
-            const absolutePath = (record.file as any)?.path || (record as any).path;
-            const isRaw = /\.(cr2|cr3|nef|arw|dng|raf)$/i.test(record.name);
+            const absolutePath = record.filePath || (record.file as { path?: string } | undefined)?.path;
+            const isRaw = /\.(cr2|cr3|nef|arw|dng|raf|orf|rw2)$/i.test(record.name);
 
-            if (isRaw && absolutePath) {
+            if (isRaw && absolutePath && !record.previewBlob) {
                 setSrc(`${LOCAL_SCORER_URL}/api/preview?path=${encodeURIComponent(absolutePath)}`);
                 setLoadFailed(false);
                 return;
             }
 
-            // Priority: previewBlob > analysisBlob > original file
-            // DB stores ArrayBuffer (WebKit compat), convert to Blob for display
             let blob: Blob | undefined;
             if (record.previewBlob) {
                 blob = new Blob([record.previewBlob], { type: 'image/jpeg' });
@@ -50,20 +48,21 @@ export const PhotoCard = memo(({ photo, style, className, selected, onToggleSele
             }
 
             if (!blob) {
-                // Fallback: load from file handle and create a thumbnail
                 try {
-                    let file: File | undefined;
                     if (record.handle) {
-                        file = await (record.handle as FileSystemFileHandle).getFile();
+                        blob = await record.handle.getFile();
                     }
-                    if (file) blob = file;
-                } catch { /* permission lost, ignore */ }
+                } catch { /* permission lost */ }
             }
 
             if (cancelled) return;
 
             if (!blob) {
-                // If we completely failed to find any image data, stop spinning
+                if (absolutePath) {
+                    setSrc(`${LOCAL_SCORER_URL}/api/preview?path=${encodeURIComponent(absolutePath)}`);
+                    setLoadFailed(false);
+                    return;
+                }
                 setLoadFailed(true);
                 return;
             }
@@ -78,27 +77,32 @@ export const PhotoCard = memo(({ photo, style, className, selected, onToggleSele
             cancelled = true;
             if (revoke) URL.revokeObjectURL(revoke);
         };
-    }, [photo.id, photo.status]);
+    }, [photo.id, photo.status, photo.enhancedFilePath]);
+
+    const flags = photo.flags || [];
+    const hasBlink = flags.includes('eyes_closed');
+    const hasBlur = flags.includes('eye_out_of_focus') || flags.includes('blurry');
+    const isPicked = photo.pickStatus === 'picked';
+    const isRetouched = Boolean(photo.enhancedFilePath || photo.retouchTier);
 
     return (
         <motion.div
             layout
-            initial={{ opacity: 0, scale: 0.8 }}
+            initial={{ opacity: 0, scale: 0.92 }}
             animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.5 }}
-            transition={{
-                type: "spring",
-                stiffness: 300,
-                damping: 25,
-                layout: { duration: 0.4 }
-            }}
+            exit={{ opacity: 0, scale: 0.85 }}
+            transition={{ type: "spring", stiffness: 320, damping: 28, layout: { duration: 0.3 } }}
             style={style}
             className={cn("relative group", className)}
         >
             <div
                 className={cn(
-                    "relative w-full aspect-square rounded-xl overflow-hidden bg-[#1A1A1A] border shadow-sm transition-all duration-300",
-                    selected ? "border-blue-500 ring-2 ring-blue-500/20" : "border-[#262626] group-hover:border-gray-600"
+                    "relative w-full aspect-square rounded-xl overflow-hidden bg-[#161618] border shadow-sm transition-all duration-200 cursor-pointer",
+                    selected
+                        ? "border-blue-500 ring-2 ring-blue-500/30"
+                        : isPicked
+                            ? "border-emerald-500/60"
+                            : "border-white/[0.08] group-hover:border-white/25"
                 )}
                 onClick={(e) => {
                     if (loadFailed) {
@@ -109,41 +113,39 @@ export const PhotoCard = memo(({ photo, style, className, selected, onToggleSele
                     onView?.(photo);
                 }}
             >
-                {/* Image */}
                 {src ? (
                     <img
                         src={src}
                         alt={photo.name}
-                        className={cn(
-                            "w-full h-full object-cover transition-transform duration-500",
-                            "group-hover:scale-105"
-                        )}
+                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                         loading="lazy"
                     />
                 ) : loadFailed ? (
                     <div
-                        className="w-full h-full flex flex-col items-center justify-center text-gray-400 bg-[#222] cursor-pointer hover:bg-[#333] transition-colors"
+                        className="w-full h-full flex flex-col items-center justify-center text-gray-400 bg-[#1B1B1E] hover:bg-[#25252A] transition-colors"
                         onClick={(e) => {
                             e.stopPropagation();
                             window.dispatchEvent(new CustomEvent('request-fs-permission'));
                         }}
                     >
-                        <X className="w-8 h-8 mb-2 opacity-50 text-red-400" />
-                        <span className="text-xs font-medium text-center px-4">{t('card.fileMissing')}<br /><span className="text-blue-400 underline mt-1 block">{t('card.clickToRelink')}</span></span>
+                        <X className="w-7 h-7 mb-2 opacity-50 text-red-400" />
+                        <span className="text-xs font-medium text-center px-4">
+                            {t('card.fileMissing')}<br />
+                            <span className="text-blue-400 underline mt-1 block">{t('card.clickToRelink')}</span>
+                        </span>
                     </div>
                 ) : (
                     <div className="w-full h-full flex items-center justify-center text-gray-700">
-                        <div className="w-8 h-8 rounded-full border-2 border-current border-t-transparent animate-spin" />
+                        <div className="w-7 h-7 rounded-full border-2 border-current border-t-transparent animate-spin" />
                     </div>
                 )}
 
-                {/* Overlays */}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-60" />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/20 opacity-70 pointer-events-none" />
 
                 {/* Selection Checkbox */}
                 <div
                     className={cn(
-                        "absolute top-3 left-3 z-10 transition-all duration-200",
+                        "absolute top-2.5 left-2.5 z-10 transition-all duration-200",
                         selected ? "opacity-100 scale-100" : "opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100"
                     )}
                     onClick={(e) => {
@@ -153,35 +155,64 @@ export const PhotoCard = memo(({ photo, style, className, selected, onToggleSele
                 >
                     <div className={cn(
                         "w-6 h-6 rounded-md border flex items-center justify-center shadow-lg",
-                        selected ? "bg-blue-500 border-blue-500 text-white" : "bg-black/40 border-white/30 hover:bg-black/60 backdrop-blur-md"
+                        selected ? "bg-blue-500 border-blue-500 text-white" : "bg-black/50 border-white/30 hover:bg-black/70 backdrop-blur-md"
                     )}>
                         {selected && <Check size={14} />}
                     </div>
                 </div>
 
-                {/* Score Badge */}
-                <div className="absolute top-3 right-3 z-10">
+                {/* Top-Right: Score Badge */}
+                <div className="absolute top-2.5 right-2.5 z-10">
                     <ScoreBadge score={photo.score} status={photo.status} />
+                </div>
+
+                {/* Bottom-Left: v2 Micro Status Badges (Picked / Stars / Retouched / Defect Warnings) */}
+                <div className="absolute bottom-2.5 left-2.5 z-10 flex items-center gap-1 flex-wrap max-w-[78%] group-hover:opacity-0 transition-opacity">
+                    {isPicked && (
+                        <span className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/85 text-white text-[10px] font-bold backdrop-blur-sm">
+                            <Flag size={9} /> {isZh ? '入选' : 'PICK'}
+                        </span>
+                    )}
+                    {isRetouched && (
+                        <span className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-purple-500/85 text-white text-[10px] font-bold backdrop-blur-sm">
+                            <Sparkles size={9} /> {photo.retouchTier === 'tier0' ? 'T0' : photo.retouchTier === 'tier2' ? 'IC' : 'AI'}
+                        </span>
+                    )}
+                    {photo.rating && photo.rating > 0 ? (
+                        <span className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-black/70 text-amber-400 text-[10px] font-bold">
+                            <Star size={9} className="fill-amber-400" /> {photo.rating}
+                        </span>
+                    ) : null}
+                    {hasBlink && (
+                        <span className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-red-600/85 text-white text-[10px] font-bold">
+                            <EyeOff size={9} /> {isZh ? '闭眼' : 'Blink'}
+                        </span>
+                    )}
+                    {!hasBlink && hasBlur && (
+                        <span className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-600/85 text-white text-[10px] font-bold">
+                            <AlertTriangle size={9} /> {isZh ? '虚焦' : 'Soft'}
+                        </span>
+                    )}
                 </div>
 
                 {/* Reject (Soft Delete) Button */}
                 <div
-                    className="absolute bottom-3 right-3 z-10 opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100 transition-all duration-200"
+                    className="absolute bottom-2.5 right-2.5 z-20 opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100 transition-all duration-200"
                     onClick={(e) => {
                         e.stopPropagation();
                         onReject?.(photo.id);
                     }}
                 >
-                    <div className="w-7 h-7 rounded-full bg-red-500/80 hover:bg-red-500 backdrop-blur-md border border-red-400/30 flex items-center justify-center shadow-lg cursor-pointer transition-colors">
+                    <div className="w-7 h-7 rounded-full bg-red-500/85 hover:bg-red-500 backdrop-blur-md border border-red-400/30 flex items-center justify-center shadow-lg cursor-pointer transition-colors">
                         <X size={14} className="text-white" />
                     </div>
                 </div>
 
                 {/* Reason on Hover */}
                 {photo.reason && (
-                    <div className="absolute inset-x-0 bottom-0 p-3 translate-y-full group-hover:translate-y-0 transition-transform duration-300 ease-out bg-black/80 backdrop-blur-sm border-t border-white/10">
-                        <p className="text-[11px] leading-relaxed text-gray-300 font-medium line-clamp-2">
-                            "{photo.reason}"
+                    <div className="absolute inset-x-0 bottom-0 p-2.5 pr-11 translate-y-full group-hover:translate-y-0 transition-transform duration-200 ease-out bg-black/85 backdrop-blur-sm border-t border-white/10">
+                        <p className="text-[11px] leading-snug text-gray-200 font-medium line-clamp-2">
+                            {photo.reason}
                         </p>
                     </div>
                 )}
@@ -194,6 +225,10 @@ export const PhotoCard = memo(({ photo, style, className, selected, onToggleSele
         prevProps.photo.status === nextProps.photo.status &&
         prevProps.photo.score === nextProps.photo.score &&
         prevProps.photo.rejected === nextProps.photo.rejected &&
+        prevProps.photo.pickStatus === nextProps.photo.pickStatus &&
+        prevProps.photo.rating === nextProps.photo.rating &&
+        prevProps.photo.enhancedFilePath === nextProps.photo.enhancedFilePath &&
+        prevProps.photo.flags?.length === nextProps.photo.flags?.length &&
         prevProps.selected === nextProps.selected &&
         prevProps.className === nextProps.className
     );

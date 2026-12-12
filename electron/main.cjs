@@ -221,17 +221,38 @@ function createWindow() {
 }
 
 function startPythonBackend() {
-    // In dev mode, the user runs `python3 backend/server.py` manually
+    // In dev mode, the user runs `npm run dev:all` or `npm run backend:dev`
     if (process.env.VITE_DEV_SERVER_URL) {
-        console.log('[Electron] Dev mode — skipping Python sidecar. Run `python3 backend/server.py` manually.');
+        console.log('[Electron] Dev mode — skipping Python sidecar (run `npm run dev:all` or `npm run backend:dev`).');
         return;
     }
 
-    const serverPath = path.join(__dirname, '..', 'backend', 'server.py');
-    pythonProcess = spawn('python3', [serverPath], {
-        cwd: path.join(__dirname, '..', 'backend'),
-        stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    if (app.isPackaged) {
+        // Production standalone macOS .app: launch bundled PyInstaller sidecar
+        const binaryName = process.platform === 'win32' ? 'photorank-server.exe' : 'photorank-server';
+        const bundledServer = path.join(process.resourcesPath, 'python-backend', binaryName);
+        if (fs.existsSync(bundledServer)) {
+            console.log(`[Electron] Starting packaged Python sidecar: ${bundledServer}`);
+            pythonProcess = spawn(bundledServer, [], {
+                cwd: path.dirname(bundledServer),
+                stdio: ['ignore', 'pipe', 'pipe'],
+            });
+        } else {
+            console.error(`[Electron] Bundled Python sidecar not found at ${bundledServer}`);
+            return;
+        }
+    } else {
+        const backendDir = path.join(__dirname, '..', 'backend');
+        const serverPath = path.join(backendDir, 'server.py');
+        const venvPython = path.join(backendDir, 'venv', 'bin', 'python');
+        const pythonCmd = fs.existsSync(venvPython) ? venvPython : 'python3';
+
+        console.log(`[Electron] Starting Python v2 backend via: ${pythonCmd}`);
+        pythonProcess = spawn(pythonCmd, [serverPath], {
+            cwd: backendDir,
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+    }
 
     pythonProcess.stdout.on('data', (data) => {
         console.log(`[Python] ${data.toString().trim()}`);

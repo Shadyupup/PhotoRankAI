@@ -1,83 +1,61 @@
-import { GoogleGenerativeAI, Part } from "@google/generative-ai";
+/**
+ * PhotoRank AI v2.0 — Google Gen AI SDK (`@google/genai`) Client
+ * Upgraded to 2026 frontier models:
+ *   - Reasoning / Agentic Orchestration: `gemini-4-neon` (configurable ThinkingLevel)
+ *   - Image Editing / Layer Decomposition / Upscaling: `gemini-nano-banana-3`
+ */
+
+import { Background, GoogleGenAI, ImageTask, ThinkingLevel, Type } from "@google/genai";
+import type { Part } from "@google/genai";
 import { logger } from "./logger";
 
-// API key priority: 1. localStorage (user-provided via Settings UI) → 2. .env file
+// 2026 Frontier Model IDs (with automatic fallback for preview/quota resilience)
+export const PLANNER_MODEL = "gemini-4-neon";
+export const PLANNER_FALLBACK_MODEL = "gemini-3.1-pro-preview";
+export const IMAGE_MODEL = "gemini-nano-banana-3";
+export const IMAGE_FALLBACK_MODEL = "gemini-3.1-flash-image-preview";
+
 function getApiKey(): string {
-    const stored = localStorage.getItem('photorank_gemini_api_key');
-    if (stored) return stored;
-    return import.meta.env.VITE_GEMINI_API_KEY || '';
+    if (typeof localStorage !== "undefined") {
+        const stored = localStorage.getItem("photorank_gemini_api_key");
+        if (stored) return stored;
+    }
+    return import.meta.env.VITE_GEMINI_API_KEY || "";
 }
 
-let genAI: GoogleGenerativeAI | null = null;
-let lastKey = '';
+let aiClient: GoogleGenAI | null = null;
+let lastKey = "";
 
-export function getGenAI() {
+export function getGenAI(): GoogleGenAI {
     const key = getApiKey();
-    if (!key) throw new Error("Gemini API Key is not set. Go to Settings (⚙️) to enter your key.");
-    // Re-initialize if key changed (e.g. user updated it in Settings)
-    if (!genAI || key !== lastKey) {
-        genAI = new GoogleGenerativeAI(key);
+    if (!key) {
+        throw new Error("Gemini API Key is not set. Go to Settings (⚙️) to enter your key.");
+    }
+    if (!aiClient || key !== lastKey) {
+        aiClient = new GoogleGenAI({ apiKey: key });
         lastKey = key;
     }
-    return genAI;
+    return aiClient;
 }
 
-// Listen for key changes from Settings modal
-if (typeof window !== 'undefined') {
-    window.addEventListener('api-key-changed', () => {
-        genAI = null;
-        lastKey = '';
-        logger.info('Gemini API key updated, will re-initialize on next use');
+if (typeof window !== "undefined") {
+    window.addEventListener("api-key-changed", () => {
+        aiClient = null;
+        lastKey = "";
+        logger.info("Gemini API key updated, will re-initialize @google/genai client");
     });
 }
-
-// Scoring functions moved to local-scorer.ts (uses local NIMA + CLIP models)
 
 export function blobToBase64(blob: Blob): Promise<string> {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onloadend = () => {
             const dataUrl = reader.result as string;
-            // Handle both with and without prefix for safety, though split(',')[1] is standard
-            resolve(dataUrl.split(',')[1]);
+            resolve(dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl);
         };
         reader.onerror = reject;
         reader.readAsDataURL(blob);
     });
-}
-
-// ...
-
-export async function evaluatePhotoScore(blob: Blob): Promise<{ score: number; reason: string }> {
-    const model = getGenAI().getGenerativeModel({
-        model: "gemini-1.5-flash", // Good for fast text/vision tasks
-        generationConfig: { responseMimeType: "application/json" }
-    });
-    const prompt = `You are an expert photography judge. Evaluate this image and give it a score from 1.0 to 10.0.
-1.0 is a complete failure (blurry, pitch black, garbage).
-10.0 is an absolute masterpiece (perfect lighting, focus, composition, aesthetics).
-Pay attention to:
-- Lighting and Exposure
-- Focus and Sharpness
-- Composition and Framing
-
-Return JSON: { "score": number, "reason": "string description" }`;
-
-    try {
-        const imageBase64 = await blobToBase64(blob);
-        const result = await model.generateContent([
-            prompt,
-            { inlineData: { data: imageBase64, mimeType: blob.type || "image/jpeg" } }
-        ]);
-        const data = JSON.parse(result.response.text());
-        return {
-            score: typeof data.score === 'number' ? data.score : parseFloat(data.score) || 0,
-            reason: data.reason || "No reason provided"
-        };
-    } catch (e) {
-        logger.error("Gemini evaluatePhotoScore failed", e);
-        return { score: 0, reason: "Gemini scoring failed" };
-    }
 }
 
 export function base64ToBlob(base64: string, mimeType: string): Blob {
@@ -86,249 +64,308 @@ export function base64ToBlob(base64: string, mimeType: string): Blob {
     for (let i = 0; i < byteCharacters.length; i++) {
         byteNumbers[i] = byteCharacters.charCodeAt(i);
     }
-    const byteArray = new Uint8Array(byteNumbers);
-    return new Blob([byteArray], { type: mimeType });
+    return new Blob([new Uint8Array(byteNumbers)], { type: mimeType });
 }
 
-// ...
-
-// --- Core change: support configOverrides ---
-// Exported for Workflow files
-export async function generateImageInternal(
-    modelName: string,
-    inputs: (string | Blob)[],
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    configOverrides?: any
-): Promise<Blob> {
-    // ... impl
-    // Fix: Filter out thinkingConfig for image models that don't support it (like gemini-3-pro-image-preview)
-    // The API returns 400 Bad Request if thinkingLevel is passed to an unsupported model.
-    const isImageModel = modelName.includes('image');
-    const finalConfig = { ...configOverrides };
-
-    if (isImageModel && finalConfig.thinkingConfig) {
-        logger.warn(`[Nano Banana] ⚠️ Thinking Mode disabled for ${modelName} (not supported by API).`);
-        delete finalConfig.thinkingConfig;
-    } else if (configOverrides?.thinkingConfig) {
-        logger.info(`[Nano Banana] 🧠 Thinking Mode Enabled: ${configOverrides.thinkingConfig.thinkingLevel}`);
-    } else {
-        logger.info(`[Nano Banana] Calling ${modelName}...`);
+async function buildParts(inputs: (string | Blob)[]): Promise<Part[]> {
+    const parts: Part[] = [];
+    for (const input of inputs) {
+        if (typeof input === "string") {
+            parts.push({ text: input });
+        } else {
+            const b64 = await blobToBase64(input);
+            parts.push({
+                inlineData: {
+                    mimeType: input.type || "image/jpeg",
+                    data: b64,
+                },
+            });
+        }
     }
+    return parts;
+}
 
-    const model = getGenAI().getGenerativeModel({
-        model: modelName,
-        generationConfig: finalConfig
-    });
+/**
+ * Structured text/multimodal reasoning using Gemini 4 Neon (`gemini-4-neon`).
+ * Defaults to `ThinkingLevel.LOW` for fast latency & low cost; elevate only for complex planning.
+ */
+export async function generateStructuredJSON<T>(
+    inputs: (string | Blob)[],
+    options: {
+        model?: string;
+        thinkingLevel?: ThinkingLevel;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        responseSchema?: any;
+        systemInstruction?: string;
+    } = {}
+): Promise<T> {
+    const modelName = options.model || PLANNER_MODEL;
+    const parts = await buildParts(inputs);
+
+    const callModel = async (targetModel: string) => {
+        const response = await getGenAI().models.generateContent({
+            model: targetModel,
+            contents: [{ role: "user", parts }],
+            config: {
+                systemInstruction: options.systemInstruction,
+                responseMimeType: "application/json",
+                responseSchema: options.responseSchema,
+                thinkingConfig: {
+                    thinkingLevel: options.thinkingLevel ?? ThinkingLevel.LOW,
+                },
+            },
+        });
+        const text = response.text || "{}";
+        const cleaned = text.replace(/```json/gi, "").replace(/```/g, "").trim();
+        return JSON.parse(cleaned) as T;
+    };
 
     try {
-        const promptParts: Part[] = [];
-        for (const input of inputs) {
-            if (typeof input === 'string') {
-                promptParts.push({ text: input });
-            } else {
-                const b64 = await blobToBase64(input);
-                promptParts.push({
-                    inlineData: {
-                        mimeType: input.type || "image/jpeg",
-                        data: b64
-                    }
-                });
-            }
+        return await callModel(modelName);
+    } catch (error: unknown) {
+        const errStr = String(error).toLowerCase();
+        const isFallbackable =
+            errStr.includes("429") ||
+            errStr.includes("503") ||
+            errStr.includes("404") ||
+            errStr.includes("not found") ||
+            errStr.includes("quota");
+        if (modelName === PLANNER_MODEL && isFallbackable) {
+            logger.warn(`[Gemini 4 Neon] Falling back from ${modelName} to ${PLANNER_FALLBACK_MODEL}...`);
+            return await callModel(PLANNER_FALLBACK_MODEL);
         }
-
-        const result = await model.generateContent(promptParts);
-        const response = await result.response;
-        const imagePart = response.candidates?.[0]?.content?.parts?.find(p => p.inlineData);
-
-        if (!imagePart || !imagePart.inlineData) {
-            throw new Error(`Model ${modelName} did not return an image.`);
-        }
-
-        return base64ToBlob(imagePart.inlineData.data, imagePart.inlineData.mimeType || "image/jpeg");
-    } catch (error: any) {
-        logger.error(`[${modelName}] Generation failed`, error);
-
-        // Automatic Fallback Logic
-        // If the primary image model fails due to quota (429) or high demand (503/499)
-        // gracefully fallback to the pro image model
-        const isImageModel = modelName.includes('image');
-        const isFlashModel = modelName.includes('flash');
-        const errorString = String(error).toLowerCase();
-
-        const isQuotaOrDemandError =
-            errorString.includes('429') || // Resource Exhausted / Quota Exceeded
-            errorString.includes('503') || // Service Unavailable / High Demand
-            errorString.includes('499') || // Operation Cancelled
-            errorString.includes('quota') ||
-            errorString.includes('resource exhausted') ||
-            errorString.includes('high demand');
-
-        if (isImageModel && isFlashModel && isQuotaOrDemandError) {
-            const fallbackModel = 'gemini-3-pro-image-preview';
-            logger.warn(`[Nano Banana] ⚠️ ${modelName} exhausted/unavailable. Falling back to ${fallbackModel}...`);
-
-            // Wait briefly before retrying
-            await new Promise(resolve => setTimeout(resolve, 1000));
-
-            // Retry once with the fallback model
-            return generateImageInternal(fallbackModel, inputs, configOverrides);
-        }
-
         throw error;
     }
 }
 
-// ...
-
-// Shared image generation model
-export const IMAGE_MODEL = "gemini-3.1-flash-image-preview";
-
-/**
- * Step 0: Lighting Detective
- * Analyze subject light direction, hardness (direct/diffuse), and color temperature
- */
-export async function analyzeLightingCondition(originalBlob: Blob): Promise<string> {
-    const model = getGenAI().getGenerativeModel({ model: "gemini-3.1-pro-preview" });
-    const b64 = await blobToBase64(originalBlob);
-
-    const prompt = `
-    Analyze the lighting on the MAIN SUBJECT in this photo.
-    Return a concise description (max 30 words) covering:
-    1. Light Direction (e.g., from top-left, backlit, flat front light).
-    2. Light Quality (e.g., harsh sunlight, soft window light, neon, dark moody).
-    3. Color Temperature (e.g., warm golden hour, cool fluorescent, neutral).
-    
-    Format: "Subject is lit by [Direction] with [Quality] [Temperature] light."
-    `;
-
-    const result = await model.generateContent([prompt, { inlineData: { data: b64, mimeType: "image/jpeg" } }]);
-    return result.response.text();
+export interface NanoBananaOptions {
+    resolution?: "1K" | "2K" | "4K" | "8K";
+    transparentBackground?: boolean;
+    task?: ImageTask;
+    aspectRatio?: string;
 }
 
+/**
+ * Core image editing & generation gateway powered by `gemini-nano-banana-3`.
+ * Automatically falls back if primary model hits quota (429) or high demand (503).
+ */
+export async function generateImageInternal(
+    modelName: string,
+    inputs: (string | Blob)[],
+    options?: NanoBananaOptions
+): Promise<Blob> {
+    const parts = await buildParts(inputs);
+    const imageConfig: Record<string, unknown> = {};
+    if (options?.resolution) imageConfig.imageSize = options.resolution;
+    if (options?.aspectRatio) imageConfig.aspectRatio = options.aspectRatio;
+    if (options?.transparentBackground) imageConfig.background = Background.TRANSPARENT;
+    if (options?.task) imageConfig.task = options.task;
+
+    logger.info(`[Nano Banana 3] Calling ${modelName}...`, imageConfig);
+
+    try {
+        const response = await getGenAI().models.generateContent({
+            model: modelName,
+            contents: [{ role: "user", parts }],
+            config: {
+                responseModalities: ["IMAGE", "TEXT"],
+                ...(Object.keys(imageConfig).length > 0 ? { imageConfig } : {}),
+            },
+        });
+
+        const candidateParts = response.candidates?.[0]?.content?.parts || [];
+        const imagePart = candidateParts.find((p) => p.inlineData?.data);
+        if (!imagePart?.inlineData?.data) {
+            throw new Error(`Model ${modelName} did not return an image.`);
+        }
+
+        return base64ToBlob(
+            imagePart.inlineData.data,
+            imagePart.inlineData.mimeType || "image/png"
+        );
+    } catch (error: unknown) {
+        logger.error(`[${modelName}] Image generation failed`, error);
+        const errStr = String(error).toLowerCase();
+        const isRetryable =
+            errStr.includes("429") ||
+            errStr.includes("503") ||
+            errStr.includes("499") ||
+            errStr.includes("quota") ||
+            errStr.includes("resource exhausted") ||
+            errStr.includes("not found");
+
+        if (modelName === IMAGE_MODEL && isRetryable) {
+            logger.warn(`[Nano Banana 3] Falling back from ${modelName} to ${IMAGE_FALLBACK_MODEL}...`);
+            await new Promise((r) => setTimeout(r, 800));
+            return generateImageInternal(IMAGE_FALLBACK_MODEL, inputs);
+        }
+        throw error;
+    }
+}
 
 /**
- * Step 2: Extract Portrait (Image A)
- * Minimal instruction: keep person only, white/transparent background
+ * Tier 1: Targeted background cleanup / distraction removal using Nano Banana 3.
+ * Note: Callers should composite result through `/api/v2/retouch/composite-mask` with `protectFaces=true`
+ * so facial identity & original 45MP resolution remain strictly untouched.
+ */
+export async function editBackgroundWithNanoBanana3(
+    originalBlob: Blob,
+    instruction: string,
+    options?: { maskBlob?: Blob; resolution?: "1K" | "2K" | "4K" }
+): Promise<Blob> {
+    const prompt = `
+    Act as a Master Commercial Photo Retoucher.
+    Task: Clean up and enhance ONLY the background and non-facial distractions as requested:
+    "${instruction}"
+
+    STRICT RULES:
+    - DO NOT alter the person's face, expression, bone structure, or skin identity.
+    - Keep the foreground subject's pose, framing, and exact pixel alignment identical to the source image so it can be cleanly masked back to the full-resolution original.
+    - Keep photorealistic lighting, shadows, and lens bokeh natural.
+    `;
+    const inputs: (string | Blob)[] = options?.maskBlob
+        ? [prompt, originalBlob, options.maskBlob]
+        : [prompt, originalBlob];
+
+    return generateImageInternal(IMAGE_MODEL, inputs, {
+        resolution: options?.resolution || "2K",
+    });
+}
+
+/**
+ * Tier 1: Native Nano Banana 3 subject isolation with transparent alpha channel (RGBA PNG).
  */
 export async function extractSubjectWithGemini(originalBlob: Blob): Promise<Blob> {
-    const prompt = `
-    Task: Extract Subject.
-    Action: Extract the main person from the image onto a pure WHITE background.
-    Constraint: Keep the edges sharp and precise. Do not change the person's pose or lighting.
-    `;
-
-    // No thinking config needed for Image model
-    return await generateImageInternal(IMAGE_MODEL, [prompt, originalBlob]);
+    const prompt =
+        "Isolate the primary portrait subject with crisp hair-strand edges onto a transparent background. Do not alter the person's face, pose, or lighting.";
+    return generateImageInternal(IMAGE_MODEL, [prompt, originalBlob], {
+        transparentBackground: true,
+        resolution: "2K",
+    });
 }
 
 /**
- * Step 3: Remove Subject (Image B)
- * Minimal instruction: remove person, inpaint background
+ * Tier 1: Native Nano Banana 3 composition-preserving upscale (4K / 8K).
  */
+export async function upscaleWithNanoBanana3(
+    blob: Blob,
+    resolution: "4K" | "8K" = "4K"
+): Promise<Blob> {
+    return generateImageInternal(
+        IMAGE_MODEL,
+        ["Upscale this photograph cleanly while preserving natural skin pores, micro-details, and exact composition.", blob],
+        { resolution, task: ImageTask.UPSCALE }
+    );
+}
+
+export async function evaluatePhotoScore(blob: Blob): Promise<{ score: number; reason: string }> {
+    try {
+        const data = await generateStructuredJSON<{ score: number; reason: string }>(
+            [
+                `You are an expert photography judge. Evaluate this image from 0 to 100.
+Consider lighting, eye focus/sharpness, composition, and emotional expression.
+Return JSON: { "score": number, "reason": "concise critique" }`,
+                blob,
+            ],
+            {
+                thinkingLevel: ThinkingLevel.LOW,
+                responseSchema: {
+                    type: Type.OBJECT,
+                    properties: {
+                        score: { type: Type.NUMBER },
+                        reason: { type: Type.STRING },
+                    },
+                    required: ["score", "reason"],
+                },
+            }
+        );
+        return {
+            score: Number(data.score) || 0,
+            reason: data.reason || "No reason provided",
+        };
+    } catch (e) {
+        logger.error("Gemini 4 Neon evaluatePhotoScore failed", e);
+        return { score: 0, reason: "Gemini scoring failed" };
+    }
+}
+
+export async function analyzeLightingCondition(originalBlob: Blob): Promise<string> {
+    const parts = await buildParts([
+        `Analyze the lighting on the MAIN SUBJECT in this photo in under 30 words covering direction, quality, and color temperature.
+Format: "Subject is lit by [Direction] with [Quality] [Temperature] light."`,
+        originalBlob,
+    ]);
+    const resp = await getGenAI().models.generateContent({
+        model: PLANNER_MODEL,
+        contents: [{ role: "user", parts }],
+        config: { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } },
+    });
+    return resp.text || "Natural ambient light";
+}
+
 export async function removeSubjectFromImage(originalBlob: Blob): Promise<Blob> {
-    const prompt = `
-    Task: Remove Subject.
-    Action: Remove the person from the image. Inpaint the missing area to match the background texture naturally.
-    Constraint: Do not add new objects. Just fill the hole.
-    `;
-
-    return await generateImageInternal(IMAGE_MODEL, [prompt, originalBlob]);
+    const prompt =
+        "Remove the foreground person cleanly and inpaint the occluded background with natural photographic texture. Do not add new objects.";
+    return generateImageInternal(IMAGE_MODEL, [prompt, originalBlob], { resolution: "2K" });
 }
 
-/**
- * Step 4 (Pro): Lighting-aware background repaint
- */
 export async function optimizeBackground(bgBlob: Blob, lightingContext: string): Promise<Blob> {
-    // Add depth of field control and lighting matching
-    const prompt = `
-    Task: Remaster this background to match a specific lighting context.
-    
-    Target Lighting Context: "${lightingContext}"
-    
-    Instructions:
-    1. Upscale and denoise the background.
-    2. **Crucial**: Adjust the background lighting to MATCH the Target Lighting Context strictly. 
-       - If subject is backlit, the background needs to be brighter (the source of light).
-       - If subject has side light, shadows in the room must fall in the same direction.
-    3. **Depth of Field**: Apply a subtle "Bokeh" (f/2.8 lens blur) to distant objects to make the subject pop later.
-    4. Style: High-end architectural photography, clean, cinematic.
-    
-    Constraint: Keep the original room structure/layout. Do not add random furniture.
-    `;
-
-    return await generateImageInternal(IMAGE_MODEL, [prompt, bgBlob]);
+    const prompt = `Remaster this clean background to match lighting context: "${lightingContext}". Denoise, add subtle optical f/2.8 depth-of-field bokeh, keep exact layout and realism.`;
+    return generateImageInternal(IMAGE_MODEL, [prompt, bgBlob], { resolution: "2K" });
 }
 
-/**
- * Step 5 (Pro): Studio-grade compositing
- */
 export async function mergeAndHarmonize(
     originalBlob: Blob,
     personBlob: Blob,
     backgroundBlob: Blob,
-    lightingContext: string // Pass lighting info
+    lightingContext: string
 ): Promise<Blob> {
-
-    const prompt = `
-    Act as a Professional High-End Photo Retoucher using Photoshop.
-    Task: Composite the person (Image B) into the environment (Image C).
-    
-    Inputs:
-    - IMAGE A (Reference): The original photo. USE THIS FOR FACE IDENTITY.
-    - IMAGE B (Layer 1): The Cutout Subject.
-    - IMAGE C (Layer 2): The New Background.
-    - Context: ${lightingContext}
-    
-    EXECUTION STEPS:
-    1. **Global Harmonization**: Apply a Color Grading Lookup Table (LUT) to the subject so their skin tones match the ambient light of the Background (Image C).
-    2. **Contact Shadows**: Generate realistic "Ambient Occlusion" shadows where the person touches the floor/chair to ground them. No floating people.
-    3. **Light Wrap**: Add a very subtle "Light Wrap" effect on the edges of the subject where the background light is brightest.
-    4. **Identity Protection Protocol**: 
-       - DO NOT RE-GENERATE THE FACE. 
-       - The pixels of the face MUST look exactly like Image A. 
-       - Do not apply "beauty filters" that change bone structure.
-    
-    Output: A photorealistic photograph. No illustration style.
-    `;
-
-    return await generateImageInternal(
-        IMAGE_MODEL,
-        [originalBlob, personBlob, backgroundBlob, prompt]
-        // Lowering creativity/temperature may help fidelity, but Gemini API has limited image param control
-        // Relies primarily on prompt-level "Identity Protection Protocol"
-    );
+    const prompt = `Composite the subject (Image 2) into the enhanced background (Image 3) using Image 1 strictly for exact facial identity preservation. Match ambient light (${lightingContext}), contact shadows, and subtle rim light wrap. Never alter face geometry.`;
+    return generateImageInternal(IMAGE_MODEL, [originalBlob, personBlob, backgroundBlob, prompt], {
+        resolution: "2K",
+    });
 }
 
-// Legacy interface compatibility
 export async function editImageWithGemini(originalBlob: Blob, instruction: string): Promise<Blob> {
-    return generateImageInternal(IMAGE_MODEL, [`Edit: ${instruction}`, originalBlob]);
+    return generateImageInternal(IMAGE_MODEL, [`Edit: ${instruction}`, originalBlob], { resolution: "2K" });
 }
 
 export interface ContentAnalysis {
     hasLivingBeings: boolean;
-    subjectType: 'person' | 'animal' | 'landscape' | 'object';
+    subjectType: "person" | "animal" | "landscape" | "object";
     description: string;
 }
 
 export async function detectImageContent(blob: Blob): Promise<ContentAnalysis> {
-    const model = getGenAI().getGenerativeModel({
-        model: "gemini-3.1-pro-preview",
-        generationConfig: { responseMimeType: "application/json" }
-    });
-    const prompt = `Analyze this image. Return JSON: { "hasLivingBeings": boolean, "subjectType": string, "description": string }`;
     try {
-        const imageBase64 = await blobToBase64(blob);
-        const result = await model.generateContent([prompt, { inlineData: { data: imageBase64, mimeType: "image/jpeg" } }]);
-        return JSON.parse(result.response.text()) as ContentAnalysis;
+        return await generateStructuredJSON<ContentAnalysis>(
+            [
+                `Analyze this image. Return JSON: { "hasLivingBeings": boolean, "subjectType": "person"|"animal"|"landscape"|"object", "description": string }`,
+                blob,
+            ],
+            {
+                thinkingLevel: ThinkingLevel.MINIMAL,
+                responseSchema: {
+                    type: Type.OBJECT,
+                    properties: {
+                        hasLivingBeings: { type: Type.BOOLEAN },
+                        subjectType: { type: Type.STRING },
+                        description: { type: Type.STRING },
+                    },
+                    required: ["hasLivingBeings", "subjectType", "description"],
+                },
+            }
+        );
     } catch {
-        return { hasLivingBeings: false, subjectType: 'landscape', description: "Detection failed" };
+        return { hasLivingBeings: false, subjectType: "landscape", description: "Detection failed" };
     }
 }
 
 export async function testGeminiConnection(): Promise<string> {
-    return "OK";
+    const resp = await getGenAI().models.generateContent({
+        model: PLANNER_MODEL,
+        contents: "Reply with OK.",
+        config: { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } },
+    });
+    return resp.text?.trim() || "OK";
 }
-
-
-
-

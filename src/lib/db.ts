@@ -2,17 +2,27 @@ import Dexie, { type Table } from 'dexie';
 
 // Define photo editing parameters structure
 export interface EditConfig {
-    crop: { x: number; y: number; width: number; height: number }; // Percentage 0.0 - 1.0
+    crop: { x: number; y: number; width: number; height: number };
     filters: {
-        brightness: number; // default 1.0
-        contrast: number;   // default 1.0
-        saturate: number;   // default 1.0
-        grayscale: number;  // default 0.0
-        sepia: number;      // default 0.0
+        brightness: number;
+        contrast: number;
+        saturate: number;
+        grayscale: number;
+        sepia: number;
     };
     predictedScore: number;
     fixReason: string;
 }
+
+export interface FaceBox {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+}
+
+export type PickStatus = 'picked' | 'rejected' | 'unflagged';
+export type RetouchTier = 'tier0' | 'tier1' | 'tier1-combo' | 'tier2' | 'upscale-4k' | 'instant' | 'iterative';
 
 export interface PhotoMetadata {
     id: string;
@@ -21,36 +31,46 @@ export interface PhotoMetadata {
     size: number;
     type: string;
     lastModified: number;
-    webkitRelativePath: string; // Keep path for folder structure
+    webkitRelativePath: string;
 
-    // Binary data stored as ArrayBuffer (NOT Blob — WebKit/Tauri cannot store Blobs in IndexedDB)
-    analysisBlob?: ArrayBuffer;      // Current display image (original or AI-enhanced)
-    previewBlob?: ArrayBuffer;       // Tiny Thumbnail (e.g. 200px) for Grid
+    // Binary data stored as ArrayBuffer (WebKit-safe)
+    analysisBlob?: ArrayBuffer;
+    previewBlob?: ArrayBuffer;
+    originalBlob?: ArrayBuffer;
 
-    // --- Additional fields ---
-    originalBlob?: ArrayBuffer;      // Absolute original backup (for comparison)
-    // ----------------
+    handle?: FileSystemFileHandle;
+    filePath?: string;
+    enhancedFilePath?: string;
 
-    handle?: FileSystemFileHandle; // For zero-upload access
-    filePath?: string; // Absolute path from Electron's File.path
-    enhancedFilePath?: string; // Path to the enhanced image saved on disk
-
-    // AI Results
+    // v2.0 Calibrated AI Results
     score?: number;
-    originalScore?: number;   // Original score before enhancement
+    originalScore?: number;
+    techScore?: number;
+    aesScore?: number;
+    faceScore?: number | null;
+    faceCount?: number;
+    faceBoxes?: FaceBox[];
+    eyeBlinkScore?: number;
+    smileScore?: number;
+    eyeSharpness?: number;
+    isUtility?: boolean;
+    flags?: string[]; // e.g. 'eyes_closed', 'eye_out_of_focus', 'blurry', 'underexposed', 'overexposed', 'utility_image'
     reason?: string;
-    tags?: string[];          // AI-extracted semantic tags for offline RAG search
-    clip_embedding?: number[]; // Store 768-D visual feature for clustering
-    groupId?: string;          // Defines which deduplication cluster this belongs to
+    tags?: string[];
+    clip_embedding?: number[];
+    groupId?: string;
     status: 'new' | 'processing' | 'queued' | 'analyzing' | 'scored' | 'error' | 'done';
+
+    // Culling workflow state
+    pickStatus?: PickStatus;
+    rating?: number; // 0-5 stars (synced to XMP)
+    retouchTier?: RetouchTier;
 
     createdAt?: number;
     updatedAt?: number;
 
-    // Soft-delete: hide from grid & export without removing original file
+    // Legacy soft-delete mirror (kept in sync with pickStatus === 'rejected')
     rejected?: boolean;
-
-    // Additional field: store AI editing suggestions
     magicEdits?: EditConfig;
 }
 
@@ -68,14 +88,16 @@ export class PhotoRankDB extends Dexie {
 
     constructor() {
         super('PhotoRankDB');
-        // Upgrade to version 28, add name index for dedup queries on import
         this.version(28).stores({
             photos: 'id, status, score, name, *tags, createdAt',
             logs: '++id, timestamp, level'
         });
+        this.version(29).stores({
+            photos: 'id, status, score, name, pickStatus, rating, *tags, *flags, createdAt',
+            logs: '++id, timestamp, level'
+        });
     }
 }
-
 
 export const db = new PhotoRankDB();
 
