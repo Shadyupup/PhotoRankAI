@@ -58,13 +58,15 @@ export function Header({
     const { t, locale } = useTranslation();
     const isZh = locale === 'zh';
 
+    const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI?.isElectron);
+
     return (
         <header
-            className="h-14 pl-20 pr-5 border-b border-white/[0.06] bg-[#0B0B0D] flex items-center justify-between z-30 relative"
+            className={`h-14 ${isElectron ? 'pl-20' : 'pl-5'} pr-5 border-b border-white/[0.06] bg-[#0B0B0D] flex items-center justify-between gap-3 z-30 relative overflow-x-auto`}
             style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
         >
             {/* Left: Minimal Brand */}
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
                 <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-xs font-black text-white shadow-lg shadow-blue-500/20">
                     PR
                 </div>
@@ -79,7 +81,7 @@ export function Header({
             {/* Center: Single-Line Minimal Status Pill */}
             {total > 0 && (
                 <div
-                    className="flex items-center gap-3 px-3.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.07] text-xs"
+                    className="flex items-center gap-3 px-3.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.07] text-xs whitespace-nowrap shrink-0"
                     style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
                 >
                     {isAllComplete ? (
@@ -146,12 +148,12 @@ export function Header({
             )}
 
             {/* Right: Minimal Action Cluster */}
-            <div className="flex items-center gap-2" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+            <div className="flex items-center gap-2 shrink-0" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
                 {canUndo && onUndo && (
                     <button
                         onClick={onUndo}
                         title={t('chat.undo')}
-                        className="flex items-center gap-1 px-2.5 py-1.5 bg-white/[0.05] text-gray-300 hover:text-white border border-white/10 rounded-lg text-xs font-medium hover:bg-white/10 transition-colors"
+                        className="flex items-center gap-1 px-2.5 py-1.5 bg-white/[0.05] text-gray-300 hover:text-white border border-white/10 rounded-lg text-xs font-medium hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
                     >
                         <RotateCcw size={13} />
                         <span className="hidden md:inline">{t('chat.undo')}</span>
@@ -163,7 +165,7 @@ export function Header({
                         <button
                             onClick={onOpenFiles}
                             title={t('header.selectPhotos')}
-                            className="p-2 bg-white/[0.05] text-gray-300 hover:text-white border border-white/10 rounded-lg hover:bg-white/10 transition-colors"
+                            className="p-2 bg-white/[0.05] text-gray-300 hover:text-white border border-white/10 rounded-lg hover:bg-white/10 transition-colors shrink-0"
                         >
                             <ImagePlus size={15} className="text-blue-400" />
                         </button>
@@ -172,7 +174,7 @@ export function Header({
                             <button
                                 onClick={onOpenFolder}
                                 title={t('header.importFolder')}
-                                className="flex items-center gap-1.5 px-3 py-1.5 bg-white text-black rounded-lg text-xs font-semibold hover:bg-gray-200 transition-colors active:scale-95"
+                                className="flex items-center gap-1.5 px-3 py-1.5 bg-white text-black rounded-lg text-xs font-semibold hover:bg-gray-200 transition-colors active:scale-95 whitespace-nowrap shrink-0"
                             >
                                 <FolderOpen size={14} />
                                 <span className="hidden sm:inline">{t('header.importFolder')}</span>
@@ -183,7 +185,7 @@ export function Header({
                             <button
                                 onClick={onExportXmp}
                                 title={t('header.exportXmpTip')}
-                                className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 rounded-lg text-xs font-semibold hover:bg-indigo-600/30 transition-colors active:scale-95"
+                                className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 rounded-lg text-xs font-semibold hover:bg-indigo-600/30 transition-colors active:scale-95 whitespace-nowrap shrink-0"
                             >
                                 <FileCode2 size={14} />
                                 <span className="hidden md:inline">{t('header.exportXmp')}</span>
@@ -195,7 +197,7 @@ export function Header({
                                 onClick={onExport}
                                 disabled={isExporting}
                                 title={t('header.exportPhotos')}
-                                className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold hover:bg-emerald-500 transition-colors active:scale-95 disabled:opacity-50"
+                                className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold hover:bg-emerald-500 transition-colors active:scale-95 disabled:opacity-50 whitespace-nowrap shrink-0"
                             >
                                 <Download size={14} />
                                 {isExporting ? t('header.exporting') : t('header.export')}

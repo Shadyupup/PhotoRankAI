@@ -22,7 +22,7 @@ export interface FaceBox {
 }
 
 export type PickStatus = 'picked' | 'rejected' | 'unflagged';
-export type RetouchTier = 'tier0' | 'tier1' | 'tier1-combo' | 'tier2' | 'instant' | 'iterative';
+export type RetouchTier = 'tier0' | 'tier1' | 'tier1-combo' | 'tier2' | 'upscale-4k' | 'instant' | 'iterative';
 
 export interface PhotoMetadata {
     id: string;

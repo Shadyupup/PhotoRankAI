@@ -13,6 +13,7 @@ import {
     FileCode2,
     Smile,
     SlidersHorizontal,
+    Brain,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useTranslation } from '@/i18n';
@@ -34,7 +35,7 @@ interface FloatingChatBarProps {
     onConfirmRetouch: (
         messageId: string,
         targetIds: string[],
-        tier: 'tier0' | 'tier1' | 'tier1-combo' | 'tier2',
+        tier: 'tier0' | 'tier1' | 'tier1-combo' | 'tier2' | 'upscale-4k',
         instruction?: string
     ) => void;
     onUndo: () => void;
@@ -123,15 +124,17 @@ export function FloatingChatBar({
 
     const quickPrompts = isZh
         ? [
-            { icon: <SlidersHorizontal size={11} />, label: '选出前 30%（去闭眼去连拍）', prompt: '选出前 30%，去掉闭眼、虚焦和重复连拍' },
+            { icon: <SlidersHorizontal size={11} />, label: '选前 30%（去闭眼连拍）', prompt: '选出前 30%，去掉闭眼、虚焦和重复连拍' },
             { icon: <Smile size={11} />, label: '微笑人像', prompt: '挑出所有微笑且没闭眼的人像' },
             { icon: <Wand2 size={11} />, label: '人像保毛孔精修', prompt: '给选中照片做 Tier 0 保毛孔自然磨皮精修' },
+            { icon: <Brain size={11} />, label: '学习我的审美', prompt: '学习我的审美偏好并重排' },
             { icon: <FileCode2 size={11} />, label: '导出 XMP', prompt: '导出 Lightroom XMP' },
         ]
         : [
-            { icon: <SlidersHorizontal size={11} />, label: 'Pick top 30% (no blinks)', prompt: 'Pick top 30%, remove blinks and burst duplicates' },
+            { icon: <SlidersHorizontal size={11} />, label: 'Top 30% (no blinks)', prompt: 'Pick top 30%, remove blinks and burst duplicates' },
             { icon: <Smile size={11} />, label: 'Smiling portraits', prompt: 'Pick all smiling portraits without closed eyes' },
-            { icon: <Wand2 size={11} />, label: 'Tier 0 Portrait Retouch', prompt: 'Retouch selected portraits with Tier 0 natural skin texture' },
+            { icon: <Wand2 size={11} />, label: 'Tier 0 Portrait', prompt: 'Retouch selected portraits with Tier 0 natural skin texture' },
+            { icon: <Brain size={11} />, label: 'Learn My Taste', prompt: 'Train my personal aesthetic preference and rerank' },
             { icon: <FileCode2 size={11} />, label: 'Export XMP', prompt: 'Export XMP for Lightroom' },
         ];
 

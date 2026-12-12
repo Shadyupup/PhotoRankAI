@@ -21,6 +21,8 @@ export type AgentActionType =
     | "filter_view"
     | "group_bursts"
     | "retouch_selected"
+    | "upscale_selected"
+    | "train_preferences"
     | "export_xmp"
     | "export_files"
     | "undo"
@@ -44,7 +46,7 @@ export interface AgentToolPlan {
         sortMode?: "score" | "date";
         hideDefects?: boolean;
         pickFilter?: "all" | "picked" | "rejected";
-        retouchTier?: "tier0" | "tier1" | "tier1-combo" | "tier2";
+        retouchTier?: "tier0" | "tier1" | "tier1-combo" | "tier2" | "upscale-4k";
         retouchInstruction?: string;
     };
 }
@@ -69,7 +71,7 @@ export interface ChatMessage {
     card?:
         | { type: "cull_plan"; plan: CullPlanResult; applied?: boolean; intentLabel: string }
         | { type: "burst_review"; groups: CullPlanResult["needs_review_groups"] }
-        | { type: "confirm_retouch"; targetIds: string[]; tier: "tier0" | "tier1" | "tier1-combo" | "tier2"; instruction?: string; estimatedCost: string; executed?: boolean }
+        | { type: "confirm_retouch"; targetIds: string[]; tier: "tier0" | "tier1" | "tier1-combo" | "tier2" | "upscale-4k"; instruction?: string; estimatedCost: string; executed?: boolean }
         | { type: "undo_banner"; summary: string };
 }
 
@@ -131,6 +133,31 @@ export function tryFastDeterministicRoute(
         return {
             action: "group_bursts",
             assistantMessage: ctx.locale === "zh" ? "正在按 SigLIP2 视觉相似度折叠连拍照片..." : "Grouping visually similar burst shots via SigLIP2 embeddings...",
+        };
+    }
+
+    // 5b. Train personal aesthetic preference flywheel & rerank
+    if (/(学习.*审美|个人审美|偏好重排|按我的.*排序|学习偏好|train.*prefer|personal.*style|rerank.*taste)/i.test(lower)) {
+        return {
+            action: "train_preferences",
+            assistantMessage:
+                ctx.locale === "zh"
+                    ? "正在根据你的入选、淘汰与星标历史训练本地个人审美模型，并为目录重排分数..."
+                    : "Training local personal aesthetic preference model from your picks, rejections, and star ratings...",
+        };
+    }
+
+    // 5c. 4K Upscale via Nano Banana 3
+    if (/(4k\s*放大|高清放大|超分|upscale\s*4k|upscale)/i.test(lower)) {
+        return {
+            action: "upscale_selected",
+            requiresConfirmation: true,
+            estimatedCostHint: ctx.locale === "zh" ? "云端 Nano Banana 3 · 4K 保构图超分" : "Cloud Nano Banana 3 · 4K Upscale",
+            assistantMessage:
+                ctx.locale === "zh"
+                    ? "已准备使用 **Nano Banana 3** 执行保构图 4K 高清放大："
+                    : "Prepared **Nano Banana 3** 4K composition-preserving upscale:",
+            params: { retouchTier: "upscale-4k" },
         };
     }
 
@@ -229,6 +256,30 @@ export function tryFastDeterministicRoute(
     }
 
     return null;
+}
+
+/**
+ * Multi-step intent planner: splits chained commands ("挑 20 张去闭眼，然后导出 XMP")
+ * into sequential AgentToolPlans (max 2 steps for predictability & safety).
+ */
+export async function planMultiStepAgentCommand(
+    userPrompt: string,
+    ctx: AgentContextSummary
+): Promise<AgentToolPlan[]> {
+    const splitMatch = userPrompt.split(/(?:[,，。]\s*(?:然后|接着|再|并|顺便)|(?:\s+and\s+then\s+|\s+then\s+))/i)
+        .map(s => s.trim())
+        .filter(Boolean);
+
+    if (splitMatch.length >= 2) {
+        const firstFast = tryFastDeterministicRoute(splitMatch[0], ctx);
+        const secondFast = tryFastDeterministicRoute(splitMatch[1], ctx);
+        if (firstFast && secondFast && firstFast.action !== secondFast.action) {
+            return [firstFast, secondFast];
+        }
+    }
+
+    const single = await planAgentCommand(userPrompt, ctx);
+    return [single];
 }
 
 /**

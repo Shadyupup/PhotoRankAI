@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { tryFastDeterministicRoute, type AgentContextSummary } from './photo-agent';
+import { planMultiStepAgentCommand, tryFastDeterministicRoute, type AgentContextSummary } from './photo-agent';
 
 const baseCtx: AgentContextSummary = {
     totalPhotos: 100,
@@ -41,5 +41,17 @@ describe('photo-agent deterministic fast router', () => {
     it('routes XMP export and undo deterministically', () => {
         expect(tryFastDeterministicRoute('导出 Lightroom XMP', baseCtx)?.action).toBe('export_xmp');
         expect(tryFastDeterministicRoute('撤销', baseCtx)?.action).toBe('undo');
+    });
+
+    it('routes preference training and 4K upscale commands', () => {
+        expect(tryFastDeterministicRoute('学习我的审美偏好并重排', baseCtx)?.action).toBe('train_preferences');
+        expect(tryFastDeterministicRoute('帮我把选中照片 4K 放大', baseCtx)?.action).toBe('upscale_selected');
+    });
+
+    it('chains multi-step commands cleanly without LLM latency', async () => {
+        const plans = await planMultiStepAgentCommand('选出前 30% 去掉闭眼，然后导出 XMP', baseCtx);
+        expect(plans).toHaveLength(2);
+        expect(plans[0].action).toBe('cull_plan');
+        expect(plans[1].action).toBe('export_xmp');
     });
 });

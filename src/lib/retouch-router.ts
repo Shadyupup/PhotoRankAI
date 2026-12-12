@@ -10,7 +10,7 @@
  *   IC-Light directional portrait/background relighting for power users with local ComfyUI.
  */
 
-import { editBackgroundWithNanoBanana3 } from "./gemini";
+import { editBackgroundWithNanoBanana3, upscaleWithNanoBanana3 } from "./gemini";
 import { getProviderType } from "./ai-provider";
 import { qwenEditImage } from "./qwen";
 import {
@@ -23,7 +23,7 @@ import {
 import { logger } from "./logger";
 
 export interface RetouchRequest {
-    tier: "tier0" | "tier1" | "tier1-combo" | "tier2";
+    tier: "tier0" | "tier1" | "tier1-combo" | "tier2" | "upscale-4k";
     filePath?: string;
     highResBlob: Blob;
     instruction?: string;
@@ -116,6 +116,16 @@ export async function runTieredRetouch(req: RetouchRequest): Promise<RetouchResp
                 summary: `[Tier 1 · ${isQwen ? "千问" : "Nano Banana 3"}] 图像语义精修完成`,
             };
         }
+    }
+
+    if (req.tier === "upscale-4k") {
+        req.onStatus?.("Nano Banana 3: 正在保构图无损放大至 4K...");
+        const upscaledBlob = await upscaleWithNanoBanana3(req.highResBlob, "4K");
+        return {
+            blob: upscaledBlob,
+            tierUsed: "upscale-4k",
+            summary: `[Nano Banana 3 · 4K 超分放大] 已完成保构图 4K 高清放大（保留真实肤质与画面细节）`,
+        };
     }
 
     // Tier 2: Optional local ComfyUI (IC-Light relighting)

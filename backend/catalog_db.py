@@ -88,6 +88,15 @@ class CatalogDB:
                 );
                 """
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS preferences (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                """
+            )
             self._conn.commit()
 
     def close(self) -> None:
@@ -414,9 +423,32 @@ class CatalogDB:
             "undo_depth": undo_depth,
         }
 
+    def save_preference_model(self, model_data: Dict[str, Any]) -> None:
+        now = time.time()
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO preferences (key, value_json, updated_at)
+                VALUES ('personal_head_v1', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                """,
+                (json.dumps(model_data, ensure_ascii=False), now),
+            )
+            self._conn.commit()
+
+    def get_preference_model(self) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            cur = self._conn.cursor()
+            row = cur.execute("SELECT value_json FROM preferences WHERE key = 'personal_head_v1'").fetchone()
+            if not row:
+                return None
+            return json.loads(row[0])
+
     def clear_all(self) -> None:
         with self._lock:
             cur = self._conn.cursor()
             cur.execute("DELETE FROM photos")
             cur.execute("DELETE FROM op_log")
+            cur.execute("DELETE FROM preferences")
             self._conn.commit()

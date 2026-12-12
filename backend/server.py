@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from catalog_db import CatalogDB
 from comfyui_client import DEFAULT_COMFYUI_URL, check_comfyui_status, run_comfyui_relight
+from preference_learner import apply_preference_rerank, train_preference_head
 from image_io import (
     extract_capture_time,
     get_preview_payload,
@@ -461,6 +462,56 @@ async def v2_history_undo():
     if not res:
         return {"undone": False, "message": "Nothing to undo"}
     return {"undone": True, **res, "stats": get_catalog().get_summary_stats()}
+
+
+# =============================================================================
+# v2.0 Personal Aesthetic Preference Flywheel Endpoints
+# =============================================================================
+
+@app.get("/api/v2/preferences/status")
+async def v2_preferences_status():
+    model = get_catalog().get_preference_model()
+    if not model:
+        return {"active": False, "sample_count": 0}
+    return {
+        "active": True,
+        "sample_count": model.get("sample_count", 0),
+        "positive_count": model.get("positive_count", 0),
+        "negative_count": model.get("negative_count", 0),
+        "train_accuracy": model.get("train_accuracy"),
+    }
+
+
+@app.post("/api/v2/preferences/train")
+async def v2_preferences_train():
+    """Train local Ridge Regression aesthetic head from user's picks, rejections, and star ratings."""
+    db = get_catalog()
+    photos = db.list_photos(include_embedding=True)
+    result = train_preference_head(photos)
+    if result.get("trained"):
+        db.save_preference_model(result)
+        reranked = apply_preference_rerank(photos, result["weights"], result["bias"])
+        return {
+            "trained": True,
+            "sample_count": result["sample_count"],
+            "positive_count": result["positive_count"],
+            "negative_count": result["negative_count"],
+            "train_accuracy": result["train_accuracy"],
+            "reranked": reranked,
+        }
+    return result
+
+
+@app.post("/api/v2/preferences/rerank")
+async def v2_preferences_rerank():
+    """Score catalog photos using the saved personal aesthetic preference model."""
+    db = get_catalog()
+    model = db.get_preference_model()
+    if not model or not model.get("weights"):
+        return JSONResponse(status_code=400, content={"error": "No trained preference model yet. Pick/reject at least 4 photos first."})
+    photos = db.list_photos(include_embedding=True)
+    reranked = apply_preference_rerank(photos, model["weights"], float(model.get("bias", 0.0)))
+    return {"count": len(reranked), "reranked": reranked}
 
 
 # =============================================================================

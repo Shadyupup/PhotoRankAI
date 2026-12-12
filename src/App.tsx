@@ -35,9 +35,10 @@ import {
   exportXmpSidecars,
   planCullV2,
   searchCatalogV2,
+  trainPreferencesV2,
   undoLastV2,
 } from '@/lib/local-scorer';
-import { planAgentCommand, type ChatMessage } from '@/lib/photo-agent';
+import { planMultiStepAgentCommand, type ChatMessage } from '@/lib/photo-agent';
 import { useTranslation } from '@/i18n';
 
 declare global {
@@ -797,7 +798,7 @@ function App() {
 
   const runRetouchBatch = useCallback(async (
     targetIds: string[],
-    tier: 'tier0' | 'tier1' | 'tier1-combo' | 'tier2',
+    tier: 'tier0' | 'tier1' | 'tier1-combo' | 'tier2' | 'upscale-4k',
     instruction?: string
   ) => {
     for (const id of targetIds) {
@@ -812,7 +813,7 @@ function App() {
   const handleConfirmRetouch = useCallback(async (
     messageId: string,
     targetIds: string[],
-    tier: 'tier0' | 'tier1' | 'tier1-combo' | 'tier2',
+    tier: 'tier0' | 'tier1' | 'tier1-combo' | 'tier2' | 'upscale-4k',
     instruction?: string
   ) => {
     setChatMessages(prev =>
@@ -848,141 +849,73 @@ function App() {
         locale,
       };
 
-      const plan = await planAgentCommand(text, ctx);
-      const replyId = `a-${Date.now()}`;
+      const plans = await planMultiStepAgentCommand(text, ctx);
 
-      switch (plan.action) {
-        case 'undo':
-          await handleUndo();
-          setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
-          break;
+      for (let stepIdx = 0; stepIdx < plans.length; stepIdx++) {
+        const plan = plans[stepIdx];
+        const replyId = `a-${Date.now()}-${stepIdx}`;
 
-        case 'reset_filters':
-          setMinScore(0);
-          setHideDefects(false);
-          setPickFilter('all');
-          setSemanticMatchIds(null);
-          setActiveFilterLabel('');
-          setShowGrouped(false);
-          setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
-          break;
+        switch (plan.action) {
+          case 'undo':
+            await handleUndo();
+            setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
+            break;
 
-        case 'export_xmp':
-          setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
-          await handleExportXmp();
-          break;
+          case 'reset_filters':
+            setMinScore(0);
+            setHideDefects(false);
+            setPickFilter('all');
+            setSemanticMatchIds(null);
+            setActiveFilterLabel('');
+            setShowGrouped(false);
+            setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
+            break;
 
-        case 'export_files':
-          setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
-          await handleExport();
-          break;
-
-        case 'group_bursts':
-          setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
-          await handleDeduplicate();
-          break;
-
-        case 'filter_view':
-          if (plan.params?.minScore !== undefined) setMinScore(plan.params.minScore);
-          if (plan.params?.sortMode) setSortMode(plan.params.sortMode);
-          if (plan.params?.hideDefects !== undefined) setHideDefects(plan.params.hideDefects);
-          if (plan.params?.pickFilter) setPickFilter(plan.params.pickFilter);
-          setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
-          break;
-
-        case 'search_semantic': {
-          const query = plan.params?.intentQuery || text;
-          const res = await searchCatalogV2({
-            query,
-            has_face: plan.params?.hasFace,
-            min_smile: plan.params?.minSmile,
-            exclude_flags: plan.params?.excludeFlags,
-            min_score: plan.params?.minScore,
-            top_k: 80,
-          });
-          setSemanticMatchIds(new Set(res.photos.map(p => p.id)));
-          setActiveFilterLabel(query);
-          setChatMessages(prev => [
-            ...prev,
-            {
-              id: replyId,
-              role: 'assistant',
-              text: isZh
-                ? `通过本地 SigLIP2 检索到 ${res.count} 张与“${query}”高度匹配的照片，已在画布中高亮过滤。`
-                : `Found ${res.count} photos matching "${query}" via local SigLIP2 search.`,
-              timestamp: Date.now(),
-            },
-          ]);
-          break;
-        }
-
-        case 'cull_plan': {
-          const cullRes = await planCullV2({
-            photo_ids: selectedIds.size > 1 ? [...selectedIds] : undefined,
-            target_count: plan.params?.targetCount,
-            target_ratio: plan.params?.targetRatio,
-            min_score: plan.params?.minScore ?? 0,
-            exclude_flags: plan.params?.excludeFlags,
-            dedupe_bursts: plan.params?.dedupeBursts ?? true,
-            has_face: plan.params?.hasFace,
-            min_smile: plan.params?.minSmile,
-            intent_query: plan.params?.intentQuery,
-          });
-          const newMsgs: ChatMessage[] = [
-            {
-              id: replyId,
-              role: 'assistant',
-              text: plan.assistantMessage,
-              timestamp: Date.now(),
-              card: { type: 'cull_plan', plan: cullRes, intentLabel: text },
-            },
-          ];
-          if (cullRes.needs_review_groups.length > 0) {
-            newMsgs.push({
-              id: `${replyId}-burst`,
-              role: 'assistant',
-              text: isZh ? '以下连拍组分数极为接近，建议快速核对微表情：' : 'Close-tie burst groups ready for quick micro-expression review:',
-              timestamp: Date.now(),
-              card: { type: 'burst_review', groups: cullRes.needs_review_groups },
-            });
-          }
-          setChatMessages(prev => [...prev, ...newMsgs]);
-          break;
-        }
-
-        case 'retouch_selected': {
-          const targetIds = selectedIds.size > 0
-            ? [...selectedIds]
-            : displayedJobs.slice(0, 1).map(p => p.id);
-
-          if (targetIds.length === 0) {
-            setChatMessages(prev => [
-              ...prev,
-              {
-                id: replyId,
-                role: 'assistant',
-                text: isZh ? '请先在画布中勾选至少一张要精修的照片。' : 'Please select at least one photo on the canvas first.',
-                timestamp: Date.now(),
-              },
-            ]);
+          case 'train_preferences': {
+            const prefRes = await trainPreferencesV2();
+            if (!prefRes.trained) {
+              setChatMessages(prev => [
+                ...prev,
+                {
+                  id: replyId,
+                  role: 'assistant',
+                  text: isZh
+                    ? `样本还不够哦：请先用快捷键 P（入选）/ X（淘汰）或 1–5 星至少标注 4 张包含正负例的照片（当前已有 ${prefRes.sample_count} 张标注）。`
+                    : (prefRes.reason || 'Need at least 4 positive + negative feedback photos to train personal taste.'),
+                  timestamp: Date.now(),
+                },
+              ]);
+            } else {
+              if (prefRes.reranked && prefRes.reranked.length > 0) {
+                await db.transaction('rw', db.photos, async () => {
+                  for (const item of prefRes.reranked!) {
+                    await db.photos.update(item.id, { score: item.personalized_score });
+                  }
+                });
+                setSortMode('score');
+                await refreshPhotosNow();
+              }
+              setChatMessages(prev => [
+                ...prev,
+                {
+                  id: replyId,
+                  role: 'assistant',
+                  text: isZh
+                    ? `已基于你的 ${prefRes.sample_count} 条反馈（+${prefRes.positive_count}/-${prefRes.negative_count}，拟合度 ${Math.round((prefRes.train_accuracy || 0) * 100)}%）训练本地个人审美模型，并已按你的风格重新排序画布！`
+                    : `Trained local personal taste model on ${prefRes.sample_count} samples (${Math.round((prefRes.train_accuracy || 0) * 100)}% fit) and reranked your canvas!`,
+                  timestamp: Date.now(),
+                },
+              ]);
+            }
             break;
           }
 
-          const tier = plan.params?.retouchTier || 'tier0';
-          if (tier === 'tier0' && !plan.requiresConfirmation && targetIds.length <= 5) {
-            setChatMessages(prev => [
-              ...prev,
-              {
-                id: replyId,
-                role: 'assistant',
-                text: isZh
-                  ? `正在为 ${targetIds.length} 张照片执行本地 Tier 0 保毛孔自然精修（免费、全分辨率不改脸）...`
-                  : `Running local Tier 0 natural portrait retouch on ${targetIds.length} photo(s)...`,
-                timestamp: Date.now(),
-              },
-            ]);
-            await runRetouchBatch(targetIds, 'tier0');
-          } else {
+          case 'upscale_selected': {
+            const targetIds = selectedIds.size > 0 ? [...selectedIds] : displayedJobs.slice(0, 1).map(p => p.id);
+            if (targetIds.length === 0) {
+              setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: isZh ? '请先选中要 4K 放大的照片。' : 'Select a photo to upscale first.', timestamp: Date.now() }]);
+              break;
+            }
             setChatMessages(prev => [
               ...prev,
               {
@@ -993,18 +926,153 @@ function App() {
                 card: {
                   type: 'confirm_retouch',
                   targetIds,
-                  tier,
-                  instruction: plan.params?.retouchInstruction,
-                  estimatedCost: plan.estimatedCostHint || (tier === 'tier0' ? 'Local Free' : 'API / Local GPU'),
+                  tier: 'upscale-4k',
+                  estimatedCost: plan.estimatedCostHint || 'Nano Banana 3 · 4K',
                 },
               },
             ]);
+            break;
           }
-          break;
-        }
 
-        default:
-          setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
+          case 'export_xmp':
+            setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
+            await handleExportXmp();
+            break;
+
+          case 'export_files':
+            setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
+            await handleExport();
+            break;
+
+          case 'group_bursts':
+            setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
+            await handleDeduplicate();
+            break;
+
+          case 'filter_view':
+            if (plan.params?.minScore !== undefined) setMinScore(plan.params.minScore);
+            if (plan.params?.sortMode) setSortMode(plan.params.sortMode);
+            if (plan.params?.hideDefects !== undefined) setHideDefects(plan.params.hideDefects);
+            if (plan.params?.pickFilter) setPickFilter(plan.params.pickFilter);
+            setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
+            break;
+
+          case 'search_semantic': {
+            const query = plan.params?.intentQuery || text;
+            const res = await searchCatalogV2({
+              query,
+              has_face: plan.params?.hasFace,
+              min_smile: plan.params?.minSmile,
+              exclude_flags: plan.params?.excludeFlags,
+              min_score: plan.params?.minScore,
+              top_k: 80,
+            });
+            setSemanticMatchIds(new Set(res.photos.map(p => p.id)));
+            setActiveFilterLabel(query);
+            setChatMessages(prev => [
+              ...prev,
+              {
+                id: replyId,
+                role: 'assistant',
+                text: isZh
+                  ? `通过本地 SigLIP2 检索到 ${res.count} 张与“${query}”高度匹配的照片，已在画布中高亮过滤。`
+                  : `Found ${res.count} photos matching "${query}" via local SigLIP2 search.`,
+                timestamp: Date.now(),
+              },
+            ]);
+            break;
+          }
+
+          case 'cull_plan': {
+            const cullRes = await planCullV2({
+              photo_ids: selectedIds.size > 1 ? [...selectedIds] : undefined,
+              target_count: plan.params?.targetCount,
+              target_ratio: plan.params?.targetRatio,
+              min_score: plan.params?.minScore ?? 0,
+              exclude_flags: plan.params?.excludeFlags,
+              dedupe_bursts: plan.params?.dedupeBursts ?? true,
+              has_face: plan.params?.hasFace,
+              min_smile: plan.params?.minSmile,
+              intent_query: plan.params?.intentQuery,
+            });
+            const newMsgs: ChatMessage[] = [
+              {
+                id: replyId,
+                role: 'assistant',
+                text: plan.assistantMessage,
+                timestamp: Date.now(),
+                card: { type: 'cull_plan', plan: cullRes, intentLabel: text },
+              },
+            ];
+            if (cullRes.needs_review_groups.length > 0) {
+              newMsgs.push({
+                id: `${replyId}-burst`,
+                role: 'assistant',
+                text: isZh ? '以下连拍组分数极为接近，建议快速核对微表情：' : 'Close-tie burst groups ready for quick micro-expression review:',
+                timestamp: Date.now(),
+                card: { type: 'burst_review', groups: cullRes.needs_review_groups },
+              });
+            }
+            setChatMessages(prev => [...prev, ...newMsgs]);
+            break;
+          }
+
+          case 'retouch_selected': {
+            const targetIds = selectedIds.size > 0
+              ? [...selectedIds]
+              : displayedJobs.slice(0, 1).map(p => p.id);
+
+            if (targetIds.length === 0) {
+              setChatMessages(prev => [
+                ...prev,
+                {
+                  id: replyId,
+                  role: 'assistant',
+                  text: isZh ? '请先在画布中勾选至少一张要精修的照片。' : 'Please select at least one photo on the canvas first.',
+                  timestamp: Date.now(),
+                },
+              ]);
+              break;
+            }
+
+            const tier = plan.params?.retouchTier || 'tier0';
+            if (tier === 'tier0' && !plan.requiresConfirmation && targetIds.length <= 5) {
+              setChatMessages(prev => [
+                ...prev,
+                {
+                  id: replyId,
+                  role: 'assistant',
+                  text: isZh
+                    ? `正在为 ${targetIds.length} 张照片执行本地 Tier 0 保毛孔自然精修（免费、全分辨率不改脸）...`
+                    : `Running local Tier 0 natural portrait retouch on ${targetIds.length} photo(s)...`,
+                  timestamp: Date.now(),
+                },
+              ]);
+              await runRetouchBatch(targetIds, 'tier0');
+            } else {
+              setChatMessages(prev => [
+                ...prev,
+                {
+                  id: replyId,
+                  role: 'assistant',
+                  text: plan.assistantMessage,
+                  timestamp: Date.now(),
+                  card: {
+                    type: 'confirm_retouch',
+                    targetIds,
+                    tier,
+                    instruction: plan.params?.retouchInstruction,
+                    estimatedCost: plan.estimatedCostHint || (tier === 'tier0' ? 'Local Free' : 'API / Local GPU'),
+                  },
+                },
+              ]);
+            }
+            break;
+          }
+
+          default:
+            setChatMessages(prev => [...prev, { id: replyId, role: 'assistant', text: plan.assistantMessage, timestamp: Date.now() }]);
+        }
       }
     } catch (e) {
       setChatMessages(prev => [

@@ -32,6 +32,7 @@ export function useAutoOptimizer() {
             tier1: "Tier 1: Nano Banana 3 背景与杂物精修...",
             'tier1-combo': "人景分修: 本地精修人物 + Nano Banana 3 精修背景...",
             tier2: "Tier 2: 本地 ComfyUI IC-Light 重打光...",
+            'upscale-4k': "Nano Banana 3: 保构图 4K 高清放大中...",
             instant: "AI 快速增强中...",
             iterative: "启动专业多轮精修...",
         };
@@ -94,7 +95,7 @@ export function useAutoOptimizer() {
             let currentReason = "Optimization complete";
             let currentScore = photo.score ?? 0;
 
-            if (mode === 'tier0' || mode === 'tier1' || mode === 'tier1-combo' || mode === 'tier2') {
+            if (mode === 'tier0' || mode === 'tier1' || mode === 'tier1-combo' || mode === 'tier2' || mode === 'upscale-4k') {
                 const res = await runTieredRetouch({
                     tier: mode,
                     filePath: photo.filePath,

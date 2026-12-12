@@ -439,3 +439,36 @@ export async function exportXmpSidecars(params: {
     }
     return resp.json();
 }
+
+export interface PreferenceTrainResponse {
+    trained: boolean;
+    reason?: string;
+    sample_count: number;
+    positive_count?: number;
+    negative_count?: number;
+    train_accuracy?: number;
+    reranked?: Array<{
+        id: string;
+        base_score: number;
+        preference_delta: number;
+        personalized_score: number;
+    }>;
+}
+
+export async function trainPreferencesV2(): Promise<PreferenceTrainResponse> {
+    const resp = await fetch(`${LOCAL_SCORER_URL}/api/v2/preferences/train`, { method: "POST" });
+    if (!resp.ok) throw new Error(`Preference training failed (${resp.status})`);
+    return resp.json();
+}
+
+export async function rerankByPreferencesV2(): Promise<{
+    count: number;
+    reranked: Array<{ id: string; base_score: number; preference_delta: number; personalized_score: number }>;
+}> {
+    const resp = await fetch(`${LOCAL_SCORER_URL}/api/v2/preferences/rerank`, { method: "POST" });
+    if (!resp.ok) {
+        const err = await resp.text().catch(() => "No preference model");
+        throw new Error(err);
+    }
+    return resp.json();
+}

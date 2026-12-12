@@ -288,3 +288,61 @@ async def test_v2_end_to_end_api(api_client, tmp_path: Path):
         )
         assert xmp_resp.status_code == 200
         assert xmp_resp.json()["written_count"] == 2
+
+
+class TestPreferenceLearnerAndMCP:
+    def test_ridge_preference_flywheel_learns_user_taste(self):
+        from preference_learner import apply_preference_rerank, train_preference_head
+
+        # User prefers [1, 0, 0, 0] warm portraits over [0, 1, 0, 0] dark shots
+        photos = [
+            {"id": "p1", "score": 70.0, "pick_status": "picked", "rating": 5, "flags": [], "embedding": [1.0, 0.0, 0.0, 0.0]},
+            {"id": "p2", "score": 72.0, "pick_status": "picked", "rating": 4, "flags": [], "embedding": [0.95, 0.1, 0.0, 0.0]},
+            {"id": "n1", "score": 75.0, "pick_status": "rejected", "rating": 1, "flags": [], "embedding": [0.0, 1.0, 0.0, 0.0]},
+            {"id": "n2", "score": 74.0, "pick_status": "rejected", "rating": 1, "flags": [], "embedding": [0.1, 0.95, 0.0, 0.0]},
+            {"id": "u_good", "score": 70.0, "pick_status": "unflagged", "rating": 0, "flags": [], "embedding": [0.98, 0.05, 0.0, 0.0]},
+            {"id": "u_bad", "score": 70.0, "pick_status": "unflagged", "rating": 0, "flags": [], "embedding": [0.05, 0.98, 0.0, 0.0]},
+        ]
+        trained = train_preference_head(photos)
+        assert trained["trained"] is True
+        assert trained["train_accuracy"] == 1.0
+
+        reranked = apply_preference_rerank(photos, trained["weights"], trained["bias"])
+        by_id = {r["id"]: r for r in reranked}
+        assert by_id["u_good"]["personalized_score"] > by_id["u_bad"]["personalized_score"]
+        assert by_id["u_good"]["preference_delta"] > 0
+        assert by_id["u_bad"]["preference_delta"] < 0
+
+    def test_mcp_stdio_server_protocol(self, tmp_path: Path):
+        import json
+        import subprocess
+        import sys
+
+        mcp_script = Path(__file__).parent / "mcp_server.py"
+        env = dict(os.environ)
+        env["PHOTORANK_CATALOG_DB"] = str(tmp_path / "mcp_test.db")
+
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "photorank_status", "arguments": {}}},
+        ]
+        stdin_payload = "\n".join(json.dumps(r) for r in requests) + "\n"
+        proc = subprocess.run(
+            [sys.executable, str(mcp_script)],
+            input=stdin_payload,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env=env,
+        )
+        assert proc.returncode == 0, proc.stderr
+        lines = [json.loads(ln) for ln in proc.stdout.strip().splitlines() if ln.strip()]
+        assert len(lines) == 3
+        assert lines[0]["result"]["serverInfo"]["name"] == "photorank-ai-mcp"
+        tool_names = [t["name"] for t in lines[1]["result"]["tools"]]
+        assert "photorank_cull_plan" in tool_names
+        assert "photorank_retouch_tier0" in tool_names
+        assert "photorank_export_xmp" in tool_names
+        status_payload = json.loads(lines[2]["result"]["content"][0]["text"])
+        assert status_payload["catalog"]["total"] == 0

@@ -15,8 +15,10 @@ import {
     ArrowLeft,
     EyeOff,
     Smile,
+    SlidersHorizontal,
+    Maximize2,
 } from 'lucide-react';
-import { LOCAL_SCORER_URL } from '@/lib/local-scorer';
+import { LOCAL_SCORER_URL, type Tier0RetouchOptions } from '@/lib/local-scorer';
 import { cn } from '@/lib/utils';
 import { useAutoOptimizer } from '@/hooks/useAutoOptimizer';
 import { ComparisonSlider } from './ComparisonSlider';
@@ -39,6 +41,15 @@ export function PhotoDetailModal({ photoId, onClose }: PhotoDetailModalProps) {
 
     const [mode, setMode] = useState<RetouchTier>('tier0');
     const [instruction, setInstruction] = useState('');
+    const [showTier0Sliders, setShowTier0Sliders] = useState(false);
+    const [tier0Opts, setTier0Opts] = useState<Required<Tier0RetouchOptions>>({
+        smoothness: 0.55,
+        blemish_removal: 0.50,
+        texture_preserve: 0.85,
+        even_tone: 0.35,
+        eye_brighten: 0.25,
+        global_tone: 0.20,
+    });
     const [isComparing, setIsComparing] = useState(false);
 
     const [sliderPosition, setSliderPosition] = useState(50);
@@ -346,22 +357,80 @@ export function PhotoDetailModal({ photoId, onClose }: PhotoDetailModalProps) {
                                 />
                             )}
 
-                            <button
-                                onClick={() => startOptimization(photo, mode, { instruction: instruction.trim() || undefined })}
-                                disabled={isOptimizing}
-                                className={cn(
-                                    "w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold transition-all",
-                                    isOptimizing
-                                        ? "bg-gray-800 text-gray-500 cursor-not-allowed"
-                                        : "bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/20 active:scale-[0.99]"
-                                )}
-                            >
-                                {isOptimizing ? (
-                                    <><Loader2 size={14} className="animate-spin" /> {t('detail.processing')}</>
-                                ) : (
-                                    <><Sparkles size={14} /> {t('detail.enhance')}</>
-                                )}
-                            </button>
+                            {/* Collapsible Tier 0 Fine-Tuning Sliders */}
+                            {(mode === 'tier0' || mode === 'tier1-combo') && (
+                                <div className="bg-[#151518] border border-white/[0.06] rounded-xl overflow-hidden">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowTier0Sliders(v => !v)}
+                                        className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-medium text-gray-400 hover:text-white transition-colors"
+                                    >
+                                        <span className="flex items-center gap-1.5">
+                                            <SlidersHorizontal size={12} className="text-emerald-400" />
+                                            {isZh ? '精修强度微调（磨皮 / 毛孔 / 去瑕）' : 'Fine-tune Sliders (Skin / Pores / D&B)'}
+                                        </span>
+                                        <span className="text-[10px] font-mono text-gray-500">{showTier0Sliders ? '▲' : '▼'}</span>
+                                    </button>
+                                    {showTier0Sliders && (
+                                        <div className="px-3 pb-3 pt-1 space-y-2 border-t border-white/5">
+                                            {([
+                                                ['smoothness', isZh ? '低频柔肤' : 'Smoothness', 0, 1],
+                                                ['blemish_removal', isZh ? '局部去瑕 (D&B)' : 'Blemish D&B', 0, 1],
+                                                ['texture_preserve', isZh ? '毛孔质感保留' : 'Pore Texture', 0.5, 1],
+                                                ['even_tone', isZh ? '匀肤色去红' : 'Even Tone', 0, 1],
+                                                ['eye_brighten', isZh ? '眼神微提亮' : 'Eye Clarity', 0, 1],
+                                            ] as [keyof Required<Tier0RetouchOptions>, string, number, number][]).map(([key, label, min, max]) => (
+                                                <div key={key} className="flex items-center gap-2 text-[11px]">
+                                                    <span className="w-24 text-gray-400 truncate">{label}</span>
+                                                    <input
+                                                        type="range"
+                                                        min={min}
+                                                        max={max}
+                                                        step={0.05}
+                                                        value={tier0Opts[key]}
+                                                        onChange={(e) => setTier0Opts(prev => ({ ...prev, [key]: Number(e.target.value) }))}
+                                                        className="flex-1 accent-emerald-500 h-1 bg-white/10 rounded cursor-pointer"
+                                                    />
+                                                    <span className="w-8 text-right font-mono text-gray-300">
+                                                        {Math.round(tier0Opts[key] * 100)}%
+                                                    </span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            <div className="flex gap-2">
+                                <button
+                                    onClick={() => startOptimization(photo, mode, {
+                                        instruction: instruction.trim() || undefined,
+                                        tier0Options: tier0Opts,
+                                    })}
+                                    disabled={isOptimizing}
+                                    className={cn(
+                                        "flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold transition-all",
+                                        isOptimizing
+                                            ? "bg-gray-800 text-gray-500 cursor-not-allowed"
+                                            : "bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/20 active:scale-[0.99]"
+                                    )}
+                                >
+                                    {isOptimizing ? (
+                                        <><Loader2 size={14} className="animate-spin" /> {t('detail.processing')}</>
+                                    ) : (
+                                        <><Sparkles size={14} /> {t('detail.enhance')}</>
+                                    )}
+                                </button>
+
+                                <button
+                                    onClick={() => startOptimization(photo, 'upscale-4k')}
+                                    disabled={isOptimizing}
+                                    title={isZh ? '使用 Nano Banana 3 保构图无损放大至 4K' : 'Composition-preserving 4K upscale via Nano Banana 3'}
+                                    className="px-3 py-2.5 rounded-xl text-xs font-bold bg-white/[0.06] hover:bg-white/12 text-gray-200 border border-white/10 flex items-center gap-1 transition-all active:scale-95 disabled:opacity-40 whitespace-nowrap"
+                                >
+                                    <Maximize2 size={13} className="text-purple-400" /> 4K
+                                </button>
+                            </div>
                         </div>
 
                         {/* Evaluation / Retouch Report */}
