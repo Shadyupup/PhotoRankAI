@@ -235,97 +235,145 @@ def retouch_portrait_tier0(
 
     if has_skin:
         under_eye_mask, teeth_mask = _build_auxiliary_masks(h, w, face_landmarks_list, ref_fw)
-        # Softly protect nose bridge & nostril contour so 3D facial anatomy NEVER flattens into a wax look
+
+        # 1. Build lip mask (keep lips naturally rosy) + nose 3D structure protection (zero wax mannequin!)
+        lip_mask = np.zeros((h, w), dtype=np.float32)
+        nose_prot = np.zeros((h, w), dtype=np.float32)
+        head_region = np.zeros((h, w), dtype=np.float32)
         if face_landmarks_list:
-            nose_prot = np.zeros((h, w), dtype=np.float32)
             for landmarks in face_landmarks_list:
-                poly = _poly_points(landmarks, NOSE_WING_PROTECT_IDX, w, h)
-                if len(poly) >= 3:
-                    cv2.fillConvexPoly(nose_prot, poly, 1.0)
-            nk = max(7, int(ref_fw * 0.042) | 1)
-            nose_prot = cv2.GaussianBlur(nose_prot, (nk, nk), 0)
-            skin_mask = skin_mask * (1.0 - 0.45 * nose_prot)
+                lip_poly = _poly_points(landmarks, LIPS_OUTER_IDX, w, h)
+                if len(lip_poly) >= 3:
+                    cv2.fillConvexPoly(lip_mask, lip_poly, 1.0)
+                nose_poly = _poly_points(landmarks, NOSE_WING_PROTECT_IDX, w, h)
+                if len(nose_poly) >= 3:
+                    cv2.fillConvexPoly(nose_prot, nose_poly, 1.0)
+                pts = np.array([[int(round(p.x * w)), int(round(p.y * h))] for p in landmarks], dtype=np.int32)
+                bx, by, bfw, bfh = cv2.boundingRect(pts)
+                cv2.ellipse(
+                    head_region,
+                    (bx + bfw // 2, int(by + bfh * 0.52)),
+                    (int(bfw * 0.92), int(bfh * 0.95)),
+                    0, 0, 360, 1.0, -1,
+                )
+
+        lk = max(5, int(ref_fw * 0.022) | 1)
+        lip_mask = cv2.GaussianBlur(lip_mask, (lk, lk), 0)
+        nk = max(7, int(ref_fw * 0.042) | 1)
+        nose_prot = cv2.GaussianBlur(nose_prot, (nk, nk), 0)
+        smooth_mask = skin_mask * (1.0 - 0.48 * nose_prot)
+
+        # Full-head seamless skin color mask (upper forehead + hairline + ears + neck -> ZERO mask line!)
+        hr_k = max(15, int(ref_fw * 0.14) | 1)
+        head_region = cv2.GaussianBlur(head_region, (hr_k, hr_k), 0)
+        skin_prior = _skin_color_prior_mask(rgb)
+        sp_k = max(9, int(ref_fw * 0.035) | 1)
+        full_skin_color_mask = cv2.GaussianBlur(skin_prior, (sp_k, sp_k), 0) * head_region
+        full_skin_color_mask = full_skin_color_mask * (1.0 - np.clip(eye_mask * 1.5 + lip_mask * 1.2, 0.0, 1.0))
 
         # =====================================================================
-        # Magazine Editorial Three-Band Frequency Decomposition (zero wax look!)
+        # Stage A: Seamless Full-Head Skin Color-Cast Neutralization & Exposure Rescue
+        # (Fixes harsh red/orange sunburn, stage cast & dim skin across forehead/ears/neck with ZERO edge!)
         # =====================================================================
-        # 1. Organic Micro-Pore Band (~1.2-2.3px tactile skin grain — keeps skin alive at normal & 400% zoom)
-        pore_sigma = max(1.2, min(2.3, ref_fw * 0.0027))
-        pore_blur = cv2.GaussianBlur(rgb_f32, (0, 0), pore_sigma)
-        ultra_high_pores = rgb_f32 - pore_blur
+        work_f32 = rgb_f32
+        if cfg.even_tone > 0.01:
+            et = min(1.0, cfg.even_tone / 0.55)  # 1.0 at default 0.55, scales smoothly 0..1.8x
+            lab0 = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+            skin_sel = skin_mask > 0.35
+            skin_L = float(np.median(lab0[:, :, 0][skin_sel])) if skin_sel.any() else 155.0
+            l_lift = float(np.clip((165.0 - skin_L) * 0.38, 2.5, 14.0)) * min(1.3, et)
+            hl_guard = np.clip((236.0 - lab0[:, :, 0]) / 120.0, 0.0, 1.0)
 
-        # 2. Edge-Respecting 3D-Safe Low Base (tight sigma_color=36 respects cheekbone, nose & smile contours!)
-        low_sigma = max(8.0, min(32.0, ref_fw * 0.032))
-        low_base = _edge_preserving_smooth(pore_blur, sigma_spatial=low_sigma, sigma_color=36.0, passes=1)
+            # Calm harsh blotchy redness (a*) & excessive orange/yellow cast (b*) seamlessly across entire head+neck
+            red_excess = np.clip(lab0[:, :, 1] - 137.0, 0.0, 34.0)
+            orange_excess = np.clip(lab0[:, :, 2] - 147.0, 0.0, 34.0)
+            lab0[:, :, 1] = lab0[:, :, 1] - red_excess * (0.38 * min(1.4, et)) * full_skin_color_mask
+            lab0[:, :, 2] = lab0[:, :, 2] - orange_excess * (0.30 * min(1.4, et)) * full_skin_color_mask
+            lab0[:, :, 0] = np.clip(lab0[:, :, 0] + l_lift * hl_guard * full_skin_color_mask, 0.0, 255.0)
+
+            # Smooth blotchy red/yellow chrominance patches seamlessly across full head skin
+            ab_sigma = max(12.0, min(46.0, ref_fw * 0.05))
+            a_sm = cv2.GaussianBlur(lab0[:, :, 1], (0, 0), ab_sigma)
+            b_sm = cv2.GaussianBlur(lab0[:, :, 2], (0, 0), ab_sigma)
+            ab_a = min(0.75, 0.55 * et)
+            ab_b = min(0.68, 0.48 * et)
+            lab0[:, :, 1] = lab0[:, :, 1] * (1.0 - ab_a * full_skin_color_mask) + a_sm * (ab_a * full_skin_color_mask)
+            lab0[:, :, 2] = lab0[:, :, 2] * (1.0 - ab_b * full_skin_color_mask) + b_sm * (ab_b * full_skin_color_mask)
+            work_f32 = cv2.cvtColor(np.clip(lab0, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32)
+
+        # =====================================================================
+        # Stage B: Flaw-Gated Three-Band Frequency Separation + Oil-Shine Matte
+        # (Healthy skin keeps real 3D contour & pores; actual flaws/creases/oil glare get targeted healing!)
+        # =====================================================================
+        pore_sigma = max(1.2, min(2.2, ref_fw * 0.0026))
+        pore_blur = cv2.GaussianBlur(work_f32, (0, 0), pore_sigma)
+        ultra_high_pores = work_f32 - pore_blur
+
+        low_sigma = max(10.0, min(38.0, ref_fw * 0.036))
+        low_base = _edge_preserving_smooth(pore_blur, sigma_spatial=low_sigma, sigma_color=40.0, passes=1)
         mid_band = pore_blur - low_base
 
-        # 3. Tight Localized Fine-Blemish Band (targets spots & sharp fine lines ONLY, never broad 3D shadows)
-        fine_sigma = max(5.0, min(18.0, ref_fw * 0.015))
-        fine_base = _edge_preserving_smooth(pore_blur, sigma_spatial=fine_sigma, sigma_color=26.0, passes=1)
+        fine_sigma = max(5.0, min(20.0, ref_fw * 0.017))
+        fine_base = _edge_preserving_smooth(pore_blur, sigma_spatial=fine_sigma, sigma_color=28.0, passes=1)
         fine_band = pore_blur - fine_base
 
-        # =====================================================================
-        # Natural Editorial Band Processing (Fresh & Refined, Never Mannequin)
-        # =====================================================================
-        # A. Controlled Mid-Frequency Smoothing + Localized Micro Dodge & Burn
-        mid_keep = 1.0 - (0.82 * cfg.smoothness)
+        # Flaw-gated smoothing: healthy cheek keeps ~64% 3D contour; rough creases/spots soften cleanly down to ~24%
+        sm_scale = min(1.5, cfg.smoothness / 0.55) if cfg.smoothness > 0.01 else 0.0
+        flaw_mag = np.mean(np.abs(mid_band), axis=2)
+        flaw_gate = np.clip((flaw_mag - 2.2) / 13.0, 0.0, 1.0)
+        flaw_gate = cv2.GaussianBlur(flaw_gate, (9, 9), 0)[:, :, None]
+        mid_keep = np.clip(1.0 - (0.36 + 0.40 * flaw_gate) * sm_scale, 0.14, 1.0)
         mid_smoothed = mid_band * mid_keep
 
+        # Localized Dodge & Burn ONLY on small dark spots/deep creases + strong matte oil-shine removal
+        oil_matte = np.zeros_like(mid_band)
         if cfg.blemish_removal > 0.01:
-            # Lift small dark blemishes & sharp wrinkle trenches ONLY (keeps natural smile & cheek shading!)
-            dark_dip = np.clip(-fine_band, 0.0, 28.0)
-            dip_weight = np.clip((dark_dip - 1.5) / 8.0, 0.0, 1.0)
-            dodge_lift = dark_dip * dip_weight * (0.78 * cfg.blemish_removal)
+            bl_scale = min(1.5, cfg.blemish_removal / 0.55)
+            dark_dip = np.clip(-fine_band, 0.0, 36.0)
+            dip_w = np.clip((dark_dip - 1.5) / 8.0, 0.0, 1.0)
+            dodge_lift = dark_dip * dip_w * (0.65 * bl_scale)
 
-            # Gently tame oily specular glare without flattening natural highlights
-            hot_spike = np.clip(fine_band - 5.0, 0.0, 24.0)
-            shine_cut = hot_spike * (0.52 * cfg.blemish_removal)
+            oil_spike = np.clip(mid_band - 5.5, 0.0, 48.0)
+            oil_matte = oil_spike * (0.62 * bl_scale)
+            mid_smoothed = mid_smoothed + dodge_lift - oil_matte
 
-            mid_smoothed = mid_smoothed + dodge_lift - shine_cut
-
-        # B. Natural LAB Chrominance Evening + Subtle Healthy Radiance + Rested Under-Eye Softening
+        # Targeted Under-Eye Tear-Trough / Dark Bag Softening
         low_final = low_base
-        if cfg.even_tone > 0.01:
-            lab_low = cv2.cvtColor(np.clip(low_base, 0, 255).astype(np.uint8), cv2.COLOR_RGB2LAB).astype(np.float32)
-            ab_sigma = max(10.0, min(42.0, ref_fw * 0.045))
-            ab_blend = min(0.85, 0.90 * cfg.even_tone)
-            lab_low[:, :, 1] = lab_low[:, :, 1] * (1.0 - ab_blend) + cv2.GaussianBlur(lab_low[:, :, 1], (0, 0), ab_sigma) * ab_blend
-            lab_low[:, :, 2] = lab_low[:, :, 2] * (1.0 - ab_blend * 0.85) + cv2.GaussianBlur(lab_low[:, :, 2], (0, 0), ab_sigma) * (ab_blend * 0.85)
-            # Calm blotchy redness (a*) & excessive orange cast (b*) while retaining natural skin warmth
-            red_excess = np.clip(lab_low[:, :, 1] - 134.0, 0.0, 26.0)
-            lab_low[:, :, 1] = lab_low[:, :, 1] - red_excess * (0.38 * cfg.even_tone)
-            yellow_excess = np.clip(lab_low[:, :, 2] - 144.0, 0.0, 26.0)
-            lab_low[:, :, 2] = lab_low[:, :, 2] - yellow_excess * (0.24 * cfg.even_tone)
-            # Subtle highlight-safe studio radiance (never washes out contrast or creates eyebrow halos!)
-            hl_guard = np.clip((235.0 - lab_low[:, :, 0]) / 120.0, 0.0, 1.0)
-            lab_low[:, :, 0] = np.clip(lab_low[:, :, 0] + (8.0 * cfg.even_tone) * hl_guard, 0.0, 255.0)
-            # Natural rested under-eye tear-trough softening
-            if cfg.blemish_removal > 0.01 and float(under_eye_mask.max()) > 0.05:
-                ue_lift = under_eye_mask * (10.5 * cfg.blemish_removal) * hl_guard
-                lab_low[:, :, 0] = np.clip(lab_low[:, :, 0] + ue_lift, 0.0, 255.0)
-            low_final = cv2.cvtColor(np.clip(lab_low, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32)
+        if cfg.blemish_removal > 0.01 and float(under_eye_mask.max()) > 0.05:
+            bl_scale = min(1.5, cfg.blemish_removal / 0.55)
+            lab_u = cv2.cvtColor(np.clip(low_base, 0, 255).astype(np.uint8), cv2.COLOR_RGB2LAB).astype(np.float32)
+            hl_u = np.clip((235.0 - lab_u[:, :, 0]) / 120.0, 0.0, 1.0)
+            lab_u[:, :, 0] = np.clip(lab_u[:, :, 0] + under_eye_mask * (10.5 * bl_scale) * hl_u, 0.0, 255.0)
+            lab_u[:, :, 1] = lab_u[:, :, 1] - under_eye_mask * np.clip(lab_u[:, :, 1] - 133.0, 0.0, 18.0) * (0.35 * bl_scale)
+            low_final = cv2.cvtColor(np.clip(lab_u, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32)
 
-        # C. Organic Micro-Pore Preservation (lifelike tactile skin pores!)
+        # Organic Micro-Pore Preservation (lifelike tactile skin pores!)
         pores_final = ultra_high_pores * (1.04 * cfg.texture_preserve)
-
         reconstructed = np.clip(low_final + mid_smoothed + pores_final, 0.0, 255.0)
-        m3 = skin_mask[:, :, None]
-        out_f32 = out_f32 * (1.0 - m3) + reconstructed * m3
 
-        # D. Crisp Natural Eye Catchlight & Iris Clarity (strictly inside eyes)
+        # Apply oil-shine matte seamlessly across upper forehead too so greasy forehead glare vanishes cleanly!
+        forehead_matte = np.clip(work_f32 - oil_matte * 0.72, 0.0, 255.0)
+        base_with_matte = work_f32 * (1.0 - full_skin_color_mask[:, :, None]) + forehead_matte * full_skin_color_mask[:, :, None]
+
+        m_sm = smooth_mask[:, :, None]
+        out_f32 = base_with_matte * (1.0 - m_sm) + reconstructed * m_sm
+
+        # Stage C: Crisp Natural Eye Catchlight & Iris Clarity (strictly inside eyes)
         if cfg.eye_brighten > 0.01 and float(eye_mask.max()) > 0.05:
+            eb_scale = min(1.6, cfg.eye_brighten / 0.45)
             eye_blur = cv2.GaussianBlur(out_f32, (0, 0), max(1.0, ref_fw * 0.005))
-            eye_sharp = out_f32 + (out_f32 - eye_blur) * (0.90 * cfg.eye_brighten)
-            eye_lit = np.clip(eye_sharp * (1.0 + 0.12 * cfg.eye_brighten) + 8.0 * cfg.eye_brighten, 0.0, 255.0)
+            eye_sharp = out_f32 + (out_f32 - eye_blur) * (0.60 * eb_scale)
+            eye_lit = np.clip(eye_sharp * (1.0 + 0.08 * eb_scale) + 6.0 * eb_scale, 0.0, 255.0)
             em3 = eye_mask[:, :, None]
             out_f32 = out_f32 * (1.0 - em3) + eye_lit * em3
 
-        # E. Subtle Natural Teeth Brightening (strictly bright tooth pixels inside inner mouth)
+        # Stage D: Subtle Natural Teeth Brightening (strictly bright tooth pixels inside inner mouth)
         if cfg.eye_brighten > 0.01 and float(teeth_mask.max()) > 0.05:
+            eb_scale = min(1.6, cfg.eye_brighten / 0.45)
             lab_t = cv2.cvtColor(np.clip(out_f32, 0, 255).astype(np.uint8), cv2.COLOR_RGB2LAB).astype(np.float32)
-            bright_teeth = np.clip((lab_t[:, :, 0] - 118.0) / 45.0, 0.0, 1.0) * teeth_mask
-            lab_t[:, :, 0] = np.clip(lab_t[:, :, 0] + bright_teeth * (9.5 * cfg.eye_brighten), 0.0, 255.0)
-            lab_t[:, :, 2] = np.clip(lab_t[:, :, 2] - bright_teeth * (6.0 * cfg.eye_brighten), 0.0, 255.0)
+            bright_teeth = np.clip((lab_t[:, :, 0] - 115.0) / 45.0, 0.0, 1.0) * teeth_mask
+            lab_t[:, :, 0] = np.clip(lab_t[:, :, 0] + bright_teeth * (7.0 * eb_scale), 0.0, 255.0)
+            lab_t[:, :, 2] = np.clip(lab_t[:, :, 2] - bright_teeth * (5.0 * eb_scale), 0.0, 255.0)
             out_f32 = cv2.cvtColor(np.clip(lab_t, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32)
 
     # E. Gentle global polish ONLY on non-skin areas (or full frame if landscape) so skin wrinkles are never re-sharpened
