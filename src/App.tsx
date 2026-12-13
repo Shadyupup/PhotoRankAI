@@ -150,15 +150,15 @@ function App() {
 
           const bitmap = await createImageBitmap(imageBlob);
 
-          const previewScale = Math.min(300 / bitmap.width, 300 / bitmap.height, 1);
+          const previewScale = Math.min(768 / bitmap.width, 768 / bitmap.height, 1);
           const previewCanvas = new OffscreenCanvas(Math.round(bitmap.width * previewScale), Math.round(bitmap.height * previewScale));
           previewCanvas.getContext('2d')!.drawImage(bitmap, 0, 0, previewCanvas.width, previewCanvas.height);
-          const previewBuf = await (await previewCanvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 })).arrayBuffer();
+          const previewBuf = await (await previewCanvas.convertToBlob({ type: 'image/jpeg', quality: 0.88 })).arrayBuffer();
 
-          const analysisScale = Math.min(512 / bitmap.width, 512 / bitmap.height, 1);
+          const analysisScale = Math.min(1024 / bitmap.width, 1024 / bitmap.height, 1);
           const analysisCanvas = new OffscreenCanvas(Math.round(bitmap.width * analysisScale), Math.round(bitmap.height * analysisScale));
           analysisCanvas.getContext('2d')!.drawImage(bitmap, 0, 0, analysisCanvas.width, analysisCanvas.height);
-          const analysisBuf = await (await analysisCanvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 })).arrayBuffer();
+          const analysisBuf = await (await analysisCanvas.convertToBlob({ type: 'image/jpeg', quality: 0.90 })).arrayBuffer();
           bitmap.close();
 
           dbBatch.push({

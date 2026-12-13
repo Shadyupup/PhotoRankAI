@@ -35,17 +35,18 @@ RIGHT_EYE_IDX = [362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386
 LEFT_EYEBROW_IDX = [46, 53, 52, 65, 55, 70, 63, 105, 66, 107]
 RIGHT_EYEBROW_IDX = [276, 283, 282, 295, 285, 300, 293, 334, 296, 336]
 LIPS_OUTER_IDX = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185]
+LIPS_INNER_IDX = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95]
 NOSE_WING_PROTECT_IDX = [48, 115, 220, 45, 4, 275, 440, 344, 278, 331, 294, 327, 326, 2, 97, 98, 64]
 
 
 @dataclass
 class Tier0RetouchParams:
-    smoothness: float = 0.68        # Mid-frequency skin smoothing & wrinkle softening (0.0 - 1.0)
-    blemish_removal: float = 0.70   # Local Dodge & Burn: lifts acne pits, eye-bag & fold shadows (0.0 - 1.0)
-    texture_preserve: float = 0.90  # Ultra-high-frequency pore & micro-grain retention (0.5 - 1.0)
-    even_tone: float = 0.62         # LAB chrominance evening & beauty-dish radiance (0.0 - 1.0)
-    eye_brighten: float = 0.45      # Crisp eye catchlight & iris clarity (0.0 - 1.0)
-    global_tone: float = 0.20       # Gentle photographic tonal polish on non-skin areas
+    smoothness: float = 0.78        # Mid-frequency skin smoothing & wrinkle softening (0.0 - 1.0)
+    blemish_removal: float = 0.78   # Local Dodge & Burn + Under-eye bag concealer (0.0 - 1.0)
+    texture_preserve: float = 0.82  # True micro-pore preservation (0.5 - 1.0)
+    even_tone: float = 0.72         # LAB chrominance evening & beauty-dish radiance (0.0 - 1.0)
+    eye_brighten: float = 0.55      # Crisp eye catchlight, iris clarity & subtle teeth brightening (0.0 - 1.0)
+    global_tone: float = 0.22       # Gentle photographic tonal polish on non-skin areas
 
 
 def _poly_points(landmarks: list, indices: List[int], width: int, height: int) -> np.ndarray:
@@ -151,22 +152,63 @@ def build_face_masks(
     return skin_mask, eye_mask, face_protect_mask, ref_fw
 
 
-def _edge_preserving_smooth(rgb_f32: np.ndarray, sigma_spatial: float, sigma_color: float = 34.0) -> np.ndarray:
+def _build_auxiliary_masks(
+    h: int, w: int, face_landmarks_list: Optional[list], ref_fw: float
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Build soft masks for under-eye tear troughs/bags and inner-mouth teeth."""
+    under_eye = np.zeros((h, w), dtype=np.float32)
+    teeth_mask = np.zeros((h, w), dtype=np.float32)
+    if not face_landmarks_list:
+        return under_eye, teeth_mask
+
+    for landmarks in face_landmarks_list:
+        for eye_idx in (LEFT_EYE_IDX, RIGHT_EYE_IDX):
+            poly = _poly_points(landmarks, eye_idx, w, h)
+            if len(poly) >= 4:
+                ex, ey, ew, eh = cv2.boundingRect(poly)
+                cx = ex + ew // 2
+                # Crescent region directly below lower eyelid
+                cy = int(ey + eh * 1.45)
+                rx = max(6, int(ew * 0.66))
+                ry = max(4, int(max(eh * 0.82, ew * 0.24)))
+                cv2.ellipse(under_eye, (cx, cy), (rx, ry), 0, 0, 360, 1.0, -1)
+                # Exclude the eye itself
+                eye_tmp = np.zeros((h, w), dtype=np.uint8)
+                cv2.fillConvexPoly(eye_tmp, poly, 255)
+                dil = max(2, int(ref_fw * 0.012))
+                eye_tmp = cv2.dilate(eye_tmp, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil * 2 + 1, dil * 2 + 1)))
+                under_eye[eye_tmp > 0] = 0.0
+
+        inner_mouth = _poly_points(landmarks, LIPS_INNER_IDX, w, h)
+        if len(inner_mouth) >= 4:
+            cv2.fillPoly(teeth_mask, [inner_mouth], 1.0)
+
+    ue_k = max(9, int(ref_fw * 0.065) | 1)
+    under_eye = cv2.GaussianBlur(under_eye, (ue_k, ue_k), 0)
+    t_k = max(3, int(ref_fw * 0.014) | 1)
+    teeth_mask = cv2.GaussianBlur(teeth_mask, (t_k, t_k), 0)
+    return under_eye, teeth_mask
+
+
+def _edge_preserving_smooth(
+    rgb_f32: np.ndarray, sigma_spatial: float, sigma_color: float = 34.0, passes: int = 1
+) -> np.ndarray:
     """
     Fast multi-megapixel edge-preserving bilateral decomposition.
     Preserves crisp facial contour edges (nose bridge, jawline, eyelids) while smoothing broad skin irregularities.
     """
     h, w = rgb_f32.shape[:2]
-    max_work_side = 1500
+    max_work_side = 1280
     scale = min(1.0, max_work_side / float(max(h, w)))
+    work = cv2.resize(rgb_f32, (max(16, int(w * scale)), max(16, int(h * scale))), interpolation=cv2.INTER_AREA) if scale < 1.0 else rgb_f32
+    d = max(5, min(29, int(round(sigma_spatial * scale * 2.2)) | 1))
+    sp = float(max(3.0, sigma_spatial * scale))
+    cur = work
+    for _ in range(max(1, passes)):
+        cur = cv2.bilateralFilter(cur, d=d, sigmaColor=sigma_color, sigmaSpace=sp)
     if scale < 1.0:
-        sw, sh = max(16, int(w * scale)), max(16, int(h * scale))
-        small = cv2.resize(rgb_f32, (sw, sh), interpolation=cv2.INTER_AREA)
-        d = max(5, min(29, int(round(sigma_spatial * scale * 2.2)) | 1))
-        smoothed = cv2.bilateralFilter(small, d=d, sigmaColor=sigma_color, sigmaSpace=float(max(3.0, sigma_spatial * scale)))
-        return cv2.resize(smoothed, (w, h), interpolation=cv2.INTER_LINEAR)
-    d = max(5, min(29, int(round(sigma_spatial * 2.2)) | 1))
-    return cv2.bilateralFilter(rgb_f32, d=d, sigmaColor=sigma_color, sigmaSpace=float(max(3.0, sigma_spatial)))
+        return cv2.resize(cur, (w, h), interpolation=cv2.INTER_LINEAR)
+    return cur
 
 
 def retouch_portrait_tier0(
@@ -192,71 +234,87 @@ def retouch_portrait_tier0(
     out_f32 = rgb_f32.copy()
 
     if has_skin:
+        under_eye_mask, teeth_mask = _build_auxiliary_masks(h, w, face_landmarks_list, ref_fw)
         # =====================================================================
-        # Three-Band Frequency Decomposition (proportional to face width)
+        # Commercial Three-Band Frequency Decomposition (proportional to face width)
         # =====================================================================
-        # 1. Ultra-High Frequency (true micro-pores & organic skin grain, ~1.8-3.6px on 700px face)
-        pore_sigma = max(1.5, min(3.8, ref_fw * 0.0042))
+        # 1. Ultra-High Frequency (STRICTLY true micro-pores ~1.0-1.7px, NEVER capturing 5-25px wrinkles!)
+        pore_sigma = max(1.0, min(1.75, ref_fw * 0.0022))
         pore_blur = cv2.GaussianBlur(rgb_f32, (0, 0), pore_sigma)
-        ultra_high_pores = rgb_f32 - pore_blur  # Real pores live here!
+        ultra_high_pores = rgb_f32 - pore_blur  # Pure micro-pores live here
 
-        # 2. Low-Frequency Base (commercial-strength edge-preserving shading, captures wrinkles/bags into mid_band)
-        low_sigma = max(10.0, min(46.0, ref_fw * 0.044))
-        low_base = _edge_preserving_smooth(pore_blur, sigma_spatial=low_sigma, sigma_color=64.0)
+        # 2. Low-Frequency Base (2-pass bilateral isolates deep wrinkles, eye bags & rough patches cleanly into mid_band)
+        low_sigma = max(12.0, min(56.0, ref_fw * 0.056))
+        low_base = _edge_preserving_smooth(pore_blur, sigma_spatial=low_sigma, sigma_color=80.0, passes=2)
 
         # 3. Mid-Frequency Band = wrinkles, crow's feet, under-eye bags, nasolabial trenches, blemishes, roughness
         mid_band = pore_blur - low_base
 
         # =====================================================================
-        # Band Processing
+        # Band Processing (Commercial Evoto / Studio Retouch Grade)
         # =====================================================================
-        # A. Mid-Frequency Attenuation + Asymmetric Commercial Dodge & Burn
-        mid_keep = 1.0 - (0.90 * cfg.smoothness)
+        # A. Strong Mid-Frequency Wrinkle Smoothing + Asymmetric Dodge & Burn
+        mid_keep = 1.0 - (0.94 * cfg.smoothness)
         mid_smoothed = mid_band * mid_keep
 
         if cfg.blemish_removal > 0.01:
-            # Lift dark wrinkle trenches, under-eye shadows, nasolabial folds & age spots cleanly
-            dark_dip = np.clip(-mid_band, 0.0, 42.0)
-            dip_weight = np.clip((dark_dip - 1.0) / 10.0, 0.0, 1.0)
-            dodge_lift = dark_dip * dip_weight * (0.62 * cfg.blemish_removal)
+            # Lift dark wrinkle trenches, crow's feet, under-eye shadows & spots cleanly
+            dark_dip = np.clip(-mid_band, 0.0, 52.0)
+            dip_weight = np.clip((dark_dip - 0.8) / 9.0, 0.0, 1.0)
+            dodge_lift = dark_dip * dip_weight * (0.86 * cfg.blemish_removal)
 
-            # Suppress harsh oily glare / bright specular bumps on cheeks/forehead
-            hot_spike = np.clip(mid_band - 6.0, 0.0, 30.0)
-            shine_cut = hot_spike * (0.48 * cfg.blemish_removal)
+            # Suppress harsh oily specular shine / white bumps on cheeks & forehead
+            hot_spike = np.clip(mid_band - 5.0, 0.0, 34.0)
+            shine_cut = hot_spike * (0.52 * cfg.blemish_removal)
 
             mid_smoothed = mid_smoothed + dodge_lift - shine_cut
 
-        # B. Low-Frequency LAB Chrominance Evening + Beauty-Dish Radiance
+        # B. Low-Frequency LAB Chrominance Evening + Studio Beauty-Dish Radiance + Under-Eye Concealer
         low_final = low_base
         if cfg.even_tone > 0.01:
             lab_low = cv2.cvtColor(np.clip(low_base, 0, 255).astype(np.uint8), cv2.COLOR_RGB2LAB).astype(np.float32)
-            ab_sigma = max(12.0, min(52.0, ref_fw * 0.062))
-            ab_blend = min(0.92, 0.88 * cfg.even_tone)
+            ab_sigma = max(14.0, min(60.0, ref_fw * 0.070))
+            ab_blend = min(0.95, 0.92 * cfg.even_tone)
             lab_low[:, :, 1] = lab_low[:, :, 1] * (1.0 - ab_blend) + cv2.GaussianBlur(lab_low[:, :, 1], (0, 0), ab_sigma) * ab_blend
             lab_low[:, :, 2] = lab_low[:, :, 2] * (1.0 - ab_blend * 0.90) + cv2.GaussianBlur(lab_low[:, :, 2], (0, 0), ab_sigma) * (ab_blend * 0.90)
-            # Gently calm patchy skin redness (a* > 136) for clean editorial skin tone
-            red_excess = np.clip(lab_low[:, :, 1] - 134.0, 0.0, 24.0)
-            lab_low[:, :, 1] = lab_low[:, :, 1] - red_excess * (0.28 * cfg.even_tone)
-            # Subtle highlight-safe beauty-dish luminance lift (brightens dull/shadowed skin naturally)
-            hl_guard = np.clip((235.0 - lab_low[:, :, 0]) / 120.0, 0.0, 1.0)
-            lab_low[:, :, 0] = np.clip(lab_low[:, :, 0] + (10.5 * cfg.even_tone) * hl_guard, 0.0, 255.0)
+            # Calm harsh blotchy redness (a*) & excessive orange/yellow cast (b*) for crisp editorial skin tone
+            red_excess = np.clip(lab_low[:, :, 1] - 133.0, 0.0, 28.0)
+            lab_low[:, :, 1] = lab_low[:, :, 1] - red_excess * (0.36 * cfg.even_tone)
+            yellow_excess = np.clip(lab_low[:, :, 2] - 142.0, 0.0, 28.0)
+            lab_low[:, :, 2] = lab_low[:, :, 2] - yellow_excess * (0.24 * cfg.even_tone)
+            # Highlight-safe studio beauty-dish luminance lift (brightens shadowed/tired skin naturally)
+            hl_guard = np.clip((238.0 - lab_low[:, :, 0]) / 115.0, 0.0, 1.0)
+            lab_low[:, :, 0] = np.clip(lab_low[:, :, 0] + (14.5 * cfg.even_tone) * hl_guard, 0.0, 255.0)
+            # Dedicated Under-Eye Tear-Trough / Bag Concealer Lift
+            if cfg.blemish_removal > 0.01 and float(under_eye_mask.max()) > 0.05:
+                ue_lift = under_eye_mask * (13.5 * cfg.blemish_removal) * hl_guard
+                lab_low[:, :, 0] = np.clip(lab_low[:, :, 0] + ue_lift, 0.0, 255.0)
             low_final = cv2.cvtColor(np.clip(lab_low, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32)
 
-        # C. Ultra-High Pore Band Preservation (keeps crisp organic pores & hair so skin NEVER turns plastic)
-        pore_clamped = np.clip(ultra_high_pores, -14.0, 14.0)
-        pores_final = ultra_high_pores * cfg.texture_preserve + pore_clamped * (1.0 - cfg.texture_preserve)
+        # C. True Micro-Pore Band Preservation (keeps organic tactile pores without smuggling wrinkles back!)
+        pore_clamped = np.clip(ultra_high_pores, -11.0, 11.0)
+        pores_final = (ultra_high_pores * 1.12 + pore_clamped * 0.15) * cfg.texture_preserve
 
         reconstructed = np.clip(low_final + mid_smoothed + pores_final, 0.0, 255.0)
         m3 = skin_mask[:, :, None]
         out_f32 = out_f32 * (1.0 - m3) + reconstructed * m3
 
-        # D. Crisp Eye Brightening & Catchlight Micro-Sharpness (strictly inside eyes)
+        # D. Crisp Eye Catchlight & Iris Clarity (strictly inside eyes)
         if cfg.eye_brighten > 0.01 and float(eye_mask.max()) > 0.05:
             eye_blur = cv2.GaussianBlur(out_f32, (0, 0), max(1.0, ref_fw * 0.006))
-            eye_sharp = out_f32 + (out_f32 - eye_blur) * (0.75 * cfg.eye_brighten)
-            eye_lit = np.clip(eye_sharp * (1.0 + 0.13 * cfg.eye_brighten) + 7.5 * cfg.eye_brighten, 0.0, 255.0)
+            eye_sharp = out_f32 + (out_f32 - eye_blur) * (0.95 * cfg.eye_brighten)
+            eye_lit = np.clip(eye_sharp * (1.0 + 0.16 * cfg.eye_brighten) + 10.5 * cfg.eye_brighten, 0.0, 255.0)
             em3 = eye_mask[:, :, None]
             out_f32 = out_f32 * (1.0 - em3) + eye_lit * em3
+
+        # E. Subtle Natural Teeth Brightening (strictly bright tooth pixels inside inner mouth)
+        if cfg.eye_brighten > 0.01 and float(teeth_mask.max()) > 0.05:
+            lab_t = cv2.cvtColor(np.clip(out_f32, 0, 255).astype(np.uint8), cv2.COLOR_RGB2LAB).astype(np.float32)
+            # Only act on bright teeth pixels (L* > 120) so dark inner mouth & red tongue stay untouched
+            bright_teeth = np.clip((lab_t[:, :, 0] - 115.0) / 45.0, 0.0, 1.0) * teeth_mask
+            lab_t[:, :, 0] = np.clip(lab_t[:, :, 0] + bright_teeth * (11.0 * cfg.eye_brighten), 0.0, 255.0)
+            lab_t[:, :, 2] = np.clip(lab_t[:, :, 2] - bright_teeth * (6.5 * cfg.eye_brighten), 0.0, 255.0)
+            out_f32 = cv2.cvtColor(np.clip(lab_t, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32)
 
     # E. Gentle global polish ONLY on non-skin areas (or full frame if landscape) so skin wrinkles are never re-sharpened
     if cfg.global_tone > 0.01:

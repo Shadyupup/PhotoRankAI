@@ -43,12 +43,12 @@ export function PhotoDetailModal({ photoId, onClose }: PhotoDetailModalProps) {
     const [instruction, setInstruction] = useState('');
     const [showTier0Sliders, setShowTier0Sliders] = useState(false);
     const [tier0Opts, setTier0Opts] = useState<Required<Tier0RetouchOptions>>({
-        smoothness: 0.68,
-        blemish_removal: 0.70,
-        texture_preserve: 0.90,
-        even_tone: 0.62,
-        eye_brighten: 0.45,
-        global_tone: 0.20,
+        smoothness: 0.78,
+        blemish_removal: 0.78,
+        texture_preserve: 0.82,
+        even_tone: 0.72,
+        eye_brighten: 0.55,
+        global_tone: 0.22,
     });
     const [isComparing, setIsComparing] = useState(false);
 
@@ -77,6 +77,7 @@ export function PhotoDetailModal({ photoId, onClose }: PhotoDetailModalProps) {
                     if (photo.handle) {
                         try { mainBlob = await photo.handle.getFile(); } catch { /* stale */ }
                     }
+                    if (!mainBlob && photo.file instanceof Blob) mainBlob = photo.file;
                     if (!mainBlob && photo.analysisBlob) mainBlob = new Blob([photo.analysisBlob], { type: 'image/jpeg' });
                     if (!mainBlob && photo.previewBlob) mainBlob = new Blob([photo.previewBlob], { type: 'image/jpeg' });
                     if (mainBlob) { url1 = URL.createObjectURL(mainBlob); setCurrentSrc(url1); }

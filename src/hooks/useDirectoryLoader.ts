@@ -81,8 +81,8 @@ export function useDirectoryLoader() {
 
                 try {
                     // Create thumbnails on main thread (one at a time = predictable memory)
-                    const previewBuf = await createThumbnail(f, 300);
-                    const analysisBuf = await createThumbnail(f, 512);
+                    const previewBuf = await createThumbnail(f, 768);
+                    const analysisBuf = await createThumbnail(f, 1024);
 
                     dbBatch.push({
                         id,

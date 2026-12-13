@@ -8,11 +8,11 @@ self.onmessage = async (e: MessageEvent) => {
 
         console.log(`[Worker] Processing ${id}: Start Compression...`);
 
-        // 1. Generate Thumbnail (300px)
-        const thumbBuf = await resizeImageToArrayBuffer(bitmap, 300);
+        // 1. Generate Crisp Retina Thumbnail (768px)
+        const thumbBuf = await resizeImageToArrayBuffer(bitmap, 768);
 
-        // 2. Generate Analysis (512px) - Optimized for Token Usage
-        const analysisBuf = await resizeImageToArrayBuffer(bitmap, 512);
+        // 2. Generate High-Quality Analysis Preview (1024px)
+        const analysisBuf = await resizeImageToArrayBuffer(bitmap, 1024);
 
         console.log(`[Worker] Processing ${id}: Compression Complete. Thumb=${thumbBuf?.byteLength}, Analysis=${analysisBuf?.byteLength}`);
 

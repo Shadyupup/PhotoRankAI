@@ -73,6 +73,10 @@ export function useAutoOptimizer() {
                 highResBlob = new Blob([photo.originalBlob], { type: 'image/jpeg' });
             }
 
+            if (!highResBlob && photo.file instanceof Blob) {
+                highResBlob = photo.file;
+            }
+
             if (!highResBlob && (photo.analysisBlob || photo.previewBlob)) {
                 highResBlob = new Blob([(photo.analysisBlob || photo.previewBlob)!], { type: 'image/jpeg' });
             }
