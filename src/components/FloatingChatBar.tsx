@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { db } from '@/lib/db';
 import {
     Sparkles,
     Send,
@@ -70,6 +71,51 @@ const FLAG_NAMES_EN: Record<string, string> = {
     below_min_score: 'Low Score',
 };
 
+function BurstThumb({ photo, mid, objPos }: { photo?: PhotoMetadata; mid: string; objPos: string }) {
+    const [src, setSrc] = useState<string | null>(null);
+
+    useEffect(() => {
+        let revoke: string | null = null;
+        let cancelled = false;
+        if (photo?.filePath) {
+            setSrc(`${LOCAL_SCORER_URL}/api/preview?path=${encodeURIComponent(photo.filePath)}`);
+            return;
+        }
+        (async () => {
+            const record = await db.photos.get(photo?.id || mid);
+            if (cancelled || !record) return;
+            const blob = record.previewBlob
+                ? new Blob([record.previewBlob], { type: 'image/jpeg' })
+                : (record.file instanceof Blob ? record.file : undefined);
+            if (blob) {
+                const url = URL.createObjectURL(blob);
+                revoke = url;
+                setSrc(url);
+            }
+        })();
+        return () => {
+            cancelled = true;
+            if (revoke) URL.revokeObjectURL(revoke);
+        };
+    }, [photo?.id, photo?.filePath, mid]);
+
+    if (!src) {
+        return (
+            <div className="w-full h-full flex items-center justify-center text-[10px] text-gray-500">
+                {photo?.name?.slice(0, 10) || mid.slice(0, 6)}
+            </div>
+        );
+    }
+    return (
+        <img
+            src={src}
+            alt={photo?.name || mid}
+            style={{ objectPosition: objPos }}
+            className="w-full h-full object-cover"
+        />
+    );
+}
+
 export function FloatingChatBar({
     messages,
     isThinking,
@@ -137,14 +183,6 @@ export function FloatingChatBar({
             { icon: <Brain size={11} />, label: 'Learn My Taste', prompt: 'Train my personal aesthetic preference and rerank' },
             { icon: <FileCode2 size={11} />, label: 'Export XMP', prompt: 'Export XMP for Lightroom' },
         ];
-
-    const getThumbUrl = (photo?: PhotoMetadata) => {
-        if (!photo) return null;
-        if (photo.filePath) {
-            return `${LOCAL_SCORER_URL}/api/preview?path=${encodeURIComponent(photo.filePath)}`;
-        }
-        return null;
-    };
 
     return (
         <div className="pointer-events-none fixed inset-x-0 bottom-5 z-40 flex flex-col items-center px-4">
@@ -262,7 +300,6 @@ export function FloatingChatBar({
                                                 <div key={grp.group_id} className="grid grid-cols-3 gap-2">
                                                     {grp.member_ids.slice(0, 3).map((mid) => {
                                                         const p = photosById.get(mid);
-                                                        const url = getThumbUrl(p);
                                                         const isBest = mid === grp.best_id;
                                                         const face = p?.faceBoxes?.[0];
                                                         const objPos = face
@@ -280,18 +317,7 @@ export function FloatingChatBar({
                                                                 onDoubleClick={() => onViewPhoto(mid)}
                                                             >
                                                                 <div className="aspect-square bg-black/60">
-                                                                    {url ? (
-                                                                        <img
-                                                                            src={url}
-                                                                            alt={p?.name || mid}
-                                                                            style={{ objectPosition: objPos }}
-                                                                            className="w-full h-full object-cover"
-                                                                        />
-                                                                    ) : (
-                                                                        <div className="w-full h-full flex items-center justify-center text-[10px] text-gray-500">
-                                                                            {p?.name?.slice(0, 10) || mid.slice(0, 6)}
-                                                                        </div>
-                                                                    )}
+                                                                    <BurstThumb photo={p} mid={mid} objPos={objPos} />
                                                                 </div>
                                                                 <div className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-white">
                                                                     {(grp.scores[mid] ?? 0).toFixed(0)}
