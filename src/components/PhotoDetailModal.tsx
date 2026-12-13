@@ -43,11 +43,11 @@ export function PhotoDetailModal({ photoId, onClose }: PhotoDetailModalProps) {
     const [instruction, setInstruction] = useState('');
     const [showTier0Sliders, setShowTier0Sliders] = useState(false);
     const [tier0Opts, setTier0Opts] = useState<Required<Tier0RetouchOptions>>({
-        smoothness: 0.78,
-        blemish_removal: 0.78,
-        texture_preserve: 0.82,
-        even_tone: 0.72,
-        eye_brighten: 0.55,
+        smoothness: 0.55,
+        blemish_removal: 0.55,
+        texture_preserve: 0.92,
+        even_tone: 0.55,
+        eye_brighten: 0.45,
         global_tone: 0.22,
     });
     const [isComparing, setIsComparing] = useState(false);

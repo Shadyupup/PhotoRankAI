@@ -523,11 +523,11 @@ async def v2_retouch_tier0(
     file: Optional[UploadFile] = File(None),
     file_path: Optional[str] = Form(None),
     smoothness: float = Form(0.55),
-    blemish_removal: float = Form(0.50),
-    texture_preserve: float = Form(0.85),
-    even_tone: float = Form(0.35),
-    eye_brighten: float = Form(0.25),
-    global_tone: float = Form(0.20),
+    blemish_removal: float = Form(0.55),
+    texture_preserve: float = Form(0.92),
+    even_tone: float = Form(0.55),
+    eye_brighten: float = Form(0.45),
+    global_tone: float = Form(0.18),
 ):
     """
     Tier 0: Full-resolution deterministic portrait retouching (Frequency Separation + Local Dodge & Burn).
