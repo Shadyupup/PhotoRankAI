@@ -5,15 +5,15 @@
  *   - Image Editing / Layer Decomposition / Upscaling: `gemini-nano-banana-3`
  */
 
-import { Background, GoogleGenAI, ImageTask, ThinkingLevel, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import type { Part } from "@google/genai";
 import { logger } from "./logger";
 
-// 2026 Frontier Model IDs (with automatic fallback for preview/quota resilience)
+// 2026 Frontier Model IDs (live-verified on Gemini Developer API)
 export const PLANNER_MODEL = "gemini-4-neon";
-export const PLANNER_FALLBACK_MODEL = "gemini-3.1-pro-preview";
+export const PLANNER_FALLBACK_MODEL = "gemini-3.8-flash";
 export const IMAGE_MODEL = "gemini-nano-banana-3";
-export const IMAGE_FALLBACK_MODEL = "gemini-3.1-flash-image-preview";
+export const IMAGE_FALLBACK_MODEL = "gemini-nano-banana-2.1";
 
 function getApiKey(): string {
     if (typeof localStorage !== "undefined") {
@@ -102,6 +102,11 @@ export async function generateStructuredJSON<T>(
     const modelName = options.model || PLANNER_MODEL;
     const parts = await buildParts(inputs);
 
+    const resolvedThinkingLevel =
+        !options.thinkingLevel || options.thinkingLevel === ThinkingLevel.MINIMAL
+            ? ThinkingLevel.LOW
+            : options.thinkingLevel;
+
     const callModel = async (targetModel: string) => {
         const response = await getGenAI().models.generateContent({
             model: targetModel,
@@ -111,7 +116,7 @@ export async function generateStructuredJSON<T>(
                 responseMimeType: "application/json",
                 responseSchema: options.responseSchema,
                 thinkingConfig: {
-                    thinkingLevel: options.thinkingLevel ?? ThinkingLevel.LOW,
+                    thinkingLevel: resolvedThinkingLevel,
                 },
             },
         });
@@ -141,7 +146,6 @@ export async function generateStructuredJSON<T>(
 export interface NanoBananaOptions {
     resolution?: "1K" | "2K" | "4K" | "8K";
     transparentBackground?: boolean;
-    task?: ImageTask;
     aspectRatio?: string;
 }
 
@@ -158,8 +162,6 @@ export async function generateImageInternal(
     const imageConfig: Record<string, unknown> = {};
     if (options?.resolution) imageConfig.imageSize = options.resolution;
     if (options?.aspectRatio) imageConfig.aspectRatio = options.aspectRatio;
-    if (options?.transparentBackground) imageConfig.background = Background.TRANSPARENT;
-    if (options?.task) imageConfig.task = options.task;
 
     logger.info(`[Nano Banana 3] Calling ${modelName}...`, imageConfig);
 
@@ -253,8 +255,8 @@ export async function upscaleWithNanoBanana3(
 ): Promise<Blob> {
     return generateImageInternal(
         IMAGE_MODEL,
-        ["Upscale this photograph cleanly while preserving natural skin pores, micro-details, and exact composition.", blob],
-        { resolution, task: ImageTask.UPSCALE }
+        ["Upscale this photograph cleanly to studio resolution while preserving natural skin pores, micro-details, and exact composition.", blob],
+        { resolution }
     );
 }
 
@@ -298,7 +300,7 @@ Format: "Subject is lit by [Direction] with [Quality] [Temperature] light."`,
     const resp = await getGenAI().models.generateContent({
         model: PLANNER_MODEL,
         contents: [{ role: "user", parts }],
-        config: { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } },
+        config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
     });
     return resp.text || "Natural ambient light";
 }
@@ -344,7 +346,7 @@ export async function detectImageContent(blob: Blob): Promise<ContentAnalysis> {
                 blob,
             ],
             {
-                thinkingLevel: ThinkingLevel.MINIMAL,
+                thinkingLevel: ThinkingLevel.LOW,
                 responseSchema: {
                     type: Type.OBJECT,
                     properties: {
@@ -365,7 +367,7 @@ export async function testGeminiConnection(): Promise<string> {
     const resp = await getGenAI().models.generateContent({
         model: PLANNER_MODEL,
         contents: "Reply with OK.",
-        config: { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } },
+        config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
     });
     return resp.text?.trim() || "OK";
 }
